@@ -199,6 +199,30 @@ if (repl_ctx) { repl_ctx->promise_.complete(ok()); }   // was: promise_.setValue
 > all assume reactor context. **Drive HomeStore I/O on reactors.** The cross-thread commit hop above is
 > intrinsic to group-commit journaling + replication, not an artifact of the coroutine mechanism.
 
+### The ublk adapter handoff: where it hops off and back on
+
+The adapter straddles two threads, each owning a ring: the ublk queue's `SINGLE_ISSUER` io_uring (only the queue
+thread may touch it or call `ublksrv_complete_io`) and HomeBlocks' iomgr reactors (where HomeStore I/O must run).
+A lone `co_await` would resume on a reactor and illegally drive the queue ring, so the adapter hops deliberately —
+**off** the queue thread to run the I/O, then **back** onto the queue ring, through the kernel, to complete it.
+
+```mermaid
+sequenceDiagram
+    participant Q as ublk queue thread<br/>(SINGLE_ISSUER io_uring)
+    participant R as HomeBlocks reactors<br/>(iomgr)
+
+    Note over Q: async_iov builds the per-IO cqe_state
+    Q->>R: run_on_forget starts run_hb_io<br/>on a worker reactor — HOP OFF
+    Note over Q: co_await *state<br/>per-IO coroutine suspends on the queue thread
+    Note over R: co_await async_write(...) drives HomeStore,<br/>resumes on the commit reactor when durable
+    R->>Q: post_msg_ring posts an IORING_OP_MSG_RING CQE<br/>onto the queue ring — HOP ON
+    Note over Q: run_queue_loop reaps the CQE, resumes the<br/>cqe_state, calls ublksrv_complete_io
+```
+
+The hop back is the lock-free part: the kernel delivers the completion straight onto the queue's ring as an
+ordinary CQE, so the per-IO `cqe_state` is only ever touched on the queue thread — no eventfd, no service loop, no
+mutex.
+
 ---
 
 ## Performance: is the commit-thread hop a regression?
