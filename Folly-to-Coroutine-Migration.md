@@ -225,9 +225,10 @@ return req->result()
 `InlineExecutor` means "resume on the fulfilling thread" — so that `.thenValue` ran on the commit thread. Because
 the whole future was `InlineExecutor`-bound, the *consumer's* `.thenValue` landed there too. The Folly-era ublk
 adapter proves it: it `.thenValue`'d the write and then called `ublksrv_queue_send_event(q)` to bounce back to its
-queue thread — i.e. it also woke on the commit thread and immediately hopped off, the same shape the new eventfd
-bridge uses. v8's `co_await req->promise_` (sticky-affinity: resume inline on the completing thread) is the exact
-same behavior, just written linearly.
+queue thread — i.e. it also woke on the commit thread and immediately hopped off, the same cross-thread shape the
+new msg_ring bridge has, except msg_ring lets the kernel post the completion CQE straight onto the queue's ring
+(`IORING_OP_MSG_RING`) instead of kicking an eventfd into a service loop. v8's `co_await req->promise_`
+(sticky-affinity: resume inline on the completing thread) is the exact same behavior, just written linearly.
 
 ### Per-hop cost went *down*, not up
 
@@ -246,8 +247,10 @@ These are real — but they are *pre-existing* concerns the migration spotlights
 2. **The ergonomic trap (new).** Linear coroutine code *reads* synchronous, so it's tempting to pile logic
    "after the `co_await`" that you'd have been more deliberate about in a `.thenValue` lambda — and all of it
    runs on the commit thread. **Keep the post-commit tail tiny and hop off the commit thread immediately for any
-   real work.** The eventfd bridge is the model: `post()` + one `write(evfd)` is all that runs on the commit
-   thread; the actual completion work resumes back on the consumer's own thread.
+   real work.** The ublk adapter's msg_ring bridge is the model: the only thing that runs on the commit thread is
+   one `post_msg_ring` (a single `IORING_OP_MSG_RING` SQE); the kernel delivers the completion CQE onto the
+   queue's own ring, where the real work — resuming the per-IO coroutine and calling `ublksrv_complete_io` — runs
+   on the queue thread.
 3. **Per-write allocation** (see Pillar 1): coroutine frames per write vs Folly `Core`s per future. Could go
    either way depending on frame count and HALO elision — worth a malloc-pressure check.
 
