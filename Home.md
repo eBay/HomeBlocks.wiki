@@ -10,4 +10,8 @@ built on [HomeStore](https://github.com/eBay/HomeStore).
   things that actually changed how you write code — the **heap/allocation model** and the **threading/affinity
   model**.
 
+- **[[Coroutines as State Machines|Coroutines-as-State-Machines]]** — the mental model underneath the migration:
+  what the compiler lowers a `co_await` function into (frame + state-machine `resume()`), and how that differs
+  from a stackful `folly::fibers` task. Read it if the frame/continuation/thread-hop mechanics feel like magic.
+
 _(Start here if you're picking up HomeBlocks/HomeStore after the v8 coroutine migration.)_
