@@ -165,8 +165,8 @@ sequenceDiagram
     R->>V: co_await async_write(...)
     V->>D: co_await rd()->async_write (data)
     D-->>V: completes on the issuing reactor (stays home)
-    V->>V: write_to_index(...)  (synchronous)
-    V->>J: async_write_journal(...) ; co_await req->promise_
+    V->>V: write_to_index(...) — synchronous, same thread, no await
+    V->>J: async_write_journal(...), then co_await req->promise_
     Note over V: suspends — releases the reactor
     J->>C: group-commit flush → on_write(lsn, ...)
     C-->>V: promise_.complete(ok())  →  RESUME
