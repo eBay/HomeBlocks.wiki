@@ -99,6 +99,79 @@ The three things to walk away with (marked ★ / ← above):
    **on the thread that completed the sub-op** — no executor, no hand-off. That is sisl::async's sticky affinity,
    and it's why a write that completes on the commit reactor *finishes* on the commit reactor.
 
+## Many awaits, one frame — fewer allocations than `.thenValue`
+
+A coroutine with *N* sequential `co_await`s is still **one** frame. It's sized once, at compile time, to the
+*peak* set of locals simultaneously live across a suspend — non-overlapping locals share storage, and a local not
+live across any suspend never lands on the frame at all. More await points just add `case` labels to the
+`switch`; they add **no** runtime allocations. The frame does not grow.
+
+That is where the migration cut allocation *calls*. In Folly the continuation chain **is heap objects** — each
+`.thenValue` is a new `Future` backed by its own heap-allocated, atomically-refcounted shared state (`Core`), plus
+storage for the callback:
+
+```cpp
+return write_data(vol, addr, sgs)                       // Future  <- Core #1
+    .thenValue([=](auto){ return write_index(...); })   // Future  <- Core #2  (+ callback)
+    .thenValue([=](auto){ return append_wal(...);  })   // Future  <- Core #3
+    .thenValue([=](auto){ return ok();             });  // Future  <- Core #4
+// 4 stages ~ 4 Core allocations, all refcounted, + the request object.
+```
+
+In coroutine-land the continuation chain is **state indices on the one frame** — zero allocation per step; the
+`co_await`s are just more states in the `switch`:
+
+```cpp
+async_result<size_t> write(vol, addr, sgs) {   // <- ONE frame, allocated once
+    co_await write_data(...);                  //   state 0 -> 1   (a jump, no alloc)
+    co_await write_index(...);                 //   state 1 -> 2   (a jump, no alloc)
+    co_await append_wal(...);                  //   state 2 -> 3   (a jump, no alloc)
+    co_return ok();
+}
+// 4 steps -> 1 frame. The glue between steps is a switch jump, not a heap callback.
+```
+
+So: **Folly allocation calls scale with the number of async *steps* (a `Core` per `.thenValue`); coroutine
+allocation calls scale with the number of *coroutines* (one frame, however many `co_await`s inside).** Fold more
+steps into a coroutine and you strictly cut allocation calls.
+
+### A chain of coroutines is still a frame per level — and HALO can't fuse them
+
+The caveat: that win is *within* a coroutine. A chain of *separate* coroutine functions — `async_write` awaits
+`volume::write` awaits the data service — is one frame **per coroutine**, linked by continuation handles. That's
+frame-per-coroutine vs Folly's `Core`-per-stage: closer to even on the chain itself, so the win is concentrated
+in how many steps you fold into each level.
+
+You might hope the compiler fuses the chained frames (HALO — coroutine frame elision). It **can't here**, and the
+reason is worth stating precisely because it's neither a defect nor a tuning knob: HALO requires proving a
+coroutine starts *and finishes* inside its caller's scope without the handle escaping. The HomeBlocks I/O
+coroutines do the opposite — they **suspend on one thread and resume on another**. The evidence is in
+`sisl::async::value_awaitable` (what `co_await req->promise_` lands on):
+
+```cpp
+// Producer side (ANY thread). Resumes the consumer iff it already suspended.
+void complete(T value) noexcept {
+    _result.emplace(std::move(value));
+    if (_state.exchange(k_done, std::memory_order_acq_rel) == k_waiting) { _waiter.resume(); }  // foreign thread
+}
+```
+
+`co_await req->promise_` stores the frame's handle in `_waiter` and suspends; the caller's stack unwinds and
+returns; later `on_write`, on the **commit thread**, calls `complete()` → `_waiter.resume()`. The frame outlives
+its caller's activation and resumes on a foreign thread — the literal definition of the handle *escaping*, and an
+escaped frame cannot be elided into its caller. Heap allocation here is **mandatory**, not a missed optimization.
+(`sisl::async::task` is stdexec's `exec::task`; there's no custom `operator new` and no opt-out trickery — the
+frames simply outlive their callers.)
+
+If frame-allocation pressure ever shows up in a profile (it didn't in our A/B — the I/O path is throughput-bound,
+and tcmalloc makes small allocations cheap), the levers are **not** HALO:
+
+- **Cut the frame *count* — flatten pure forwarders.** A coroutine that only does `co_return co_await inner(...)`
+  is a wasted frame; make it a plain function that *returns* `inner(...)`. Only coroutines that do real work
+  *before* a suspend (setup, the `sgs_keepalive` heap-own) need to be coroutines at all.
+- **Make the unavoidable frames cheap — a pooled `operator new`.** A promise can allocate frames from a per-thread
+  pool instead of `malloc`; lowers per-alloc cost without changing HALO's reach. sisl uses default `new` today.
+
 ## The same idea as a Folly fiber
 
 A `folly::fibers` task reaches the same place — linear code that suspends mid-function and resumes later with

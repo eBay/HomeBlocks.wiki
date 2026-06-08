@@ -275,8 +275,11 @@ These are real — but they are *pre-existing* concerns the migration spotlights
    one `post_msg_ring` (a single `IORING_OP_MSG_RING` SQE); the kernel delivers the completion CQE onto the
    queue's own ring, where the real work — resuming the per-IO coroutine and calling `ublksrv_complete_io` — runs
    on the queue thread.
-3. **Per-write allocation** (see Pillar 1): coroutine frames per write vs Folly `Core`s per future. Could go
-   either way depending on frame count and HALO elision — worth a malloc-pressure check.
+3. **Per-write allocation** (see Pillar 1): the I/O coroutines suspend *cross-thread*, so their frames are
+   heap-allocated and **HALO cannot elide them** — one frame per coroutine that suspends, versus Folly's `Core`
+   per future *stage*. The count is driven by chain depth (flatten pure forwarders), not by elision —
+   see [[Coroutines as State Machines|Coroutines-as-State-Machines]]. Worth a malloc-pressure check, but it
+   wasn't a factor in the A/B.
 
 ### How to actually measure it
 
