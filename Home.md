@@ -14,4 +14,9 @@ built on [HomeStore](https://github.com/eBay/HomeStore).
   what the compiler lowers a `co_await` function into (frame + state-machine `resume()`), and how that differs
   from a stackful `folly::fibers` task. Read it if the frame/continuation/thread-hop mechanics feel like magic.
 
+- **[[Coroutines vs Callbacks|Coroutines-vs-Callbacks]]** — why the `.thenValue` → `co_await` lift is *more
+  correct*, not just prettier: which bug classes coroutines delete by construction (lifetime, type, exactly-once,
+  error propagation, RAII across the await), and which they pointedly **don't** (shared-state, affinity — where
+  our real bugs live). Read it if "same thing, nicer syntax" feels too glib.
+
 _(Start here if you're picking up HomeBlocks/HomeStore after the v8 coroutine migration.)_
