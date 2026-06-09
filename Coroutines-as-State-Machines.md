@@ -99,6 +99,99 @@ The three things to walk away with (marked ★ / ← above):
    **on the thread that completed the sub-op** — no executor, no hand-off. That is sisl::async's sticky affinity,
    and it's why a write that completes on the commit reactor *finishes* on the commit reactor.
 
+## What's an "awaitable"? — `sisl::async::disk_task` decomposed
+
+The lowering above called three methods on `f->awaiter` (`await_ready` / `await_suspend` / `await_resume`) and
+returned `suspend_always` from `initial_suspend`. Those aren't sisl inventions — they're the **standard awaiter
+protocol** every `co_await` speaks. `sisl::async::disk_task<T>` (`sisl/include/sisl/async/disk_task.hpp`) is the
+smallest real thing in our tree that shows the *whole* vocabulary at once, because it is **both** a coroutine (it
+carries a `promise_type`) **and** an awaitable (you can `co_await` one). Decomposing it covers every "funny type"
+you'll see.
+
+### It implements two separate protocols
+
+| Role | Methods | Who calls them |
+|---|---|---|
+| **It *is* a coroutine** | `promise_type::{get_return_object, initial_suspend, final_suspend, return_value, unhandled_exception}` | the compiler, to run *this* task's body |
+| **It *is* an awaitable** | `disk_task::{await_ready, await_suspend, await_resume}` | the compiler, when *another* coroutine does `co_await someDiskTask` |
+
+A type needs only the first set to be a task, only the second to be `co_await`-able. `disk_task` has both — which
+is exactly why one `disk_task` can `co_await` another.
+
+### The awaiter triple — what runs at a `co_await`
+
+When some coroutine writes `co_await child` and `child` is a `disk_task<T>`, the compiler emits exactly these
+three calls on it:
+
+```cpp
+bool await_ready() const noexcept { return false; }            // (1) skip the suspend? no — the I/O hasn't run yet
+std::coroutine_handle<> await_suspend(std::coroutine_handle<> cont) noexcept {
+    _coro.promise()._continuation = cont;                      // (2) remember who resumes us when WE finish
+    return _coro;                                              //     ...and symmetric-transfer INTO the child now
+}
+T await_resume() noexcept { return _coro.promise()._value; }   // (3) resume lands here; hand back the result
+```
+
+| Method | Returns | Job in `disk_task` |
+|---|---|---|
+| `await_ready()` | `bool` | "Can we skip suspending?" `false` ⇒ always park (I/O still pending). `hot_task` instead returns `_coro.done()` — the **fast path** for I/O that already completed (the `[[fallthrough]]` in the lowering). |
+| `await_suspend(cont)` | `void` / `bool` / **`handle`** | Runs *after* the caller's frame is saved. Stores `cont` (the caller's handle) as the child's `_continuation`, then **returns a handle** — see symmetric transfer below. |
+| `await_resume()` | `T` | Runs on resume (or the ready fast-path). Its return value **is** the value of `co_await child` — here `_coro.promise()._value`. |
+
+### `suspend_always` / `suspend_never` — and where they plug in
+
+These are the standard library's two **no-op awaiters**: they carry no value and just answer `await_ready` one
+way. You rarely `co_await` them directly — you **return them from the promise's `initial_suspend()` /
+`final_suspend()`**, the two awaits the compiler injects at the top and bottom of every body.
+
+| | `await_ready()` | meaning | `disk_task` uses it for |
+|---|---|---|---|
+| `std::suspend_always` | `false` | always suspend | `initial_suspend()` ⇒ **lazy** |
+| `std::suspend_never` | `true` | never suspend | (not used here — that would be an *eager* task) |
+
+- `initial_suspend() → std::suspend_always` ⇒ **lazy.** The body doesn't run on construction; it runs on the
+  first `resume()`. That's what `start()` triggers (`_coro.resume()` advances it to the first SQE submission), and
+  it's what enables **fan-out**: `start()` every child to submit all the SQEs, *then* `co_await` the results.
+- `final_suspend()` returns a **custom `final_awaiter`, not `suspend_always`** — because at `co_return` the frame
+  must *not* self-destruct yet; it has to hand control back to the awaiter. That's the second symmetric transfer.
+
+### Symmetric transfer — the `coroutine_handle`-returning `await_suspend`
+
+The powerful variant of `await_suspend` is the one that **returns a `coroutine_handle`**: it means *"instead of
+returning to whoever resumed me, immediately resume **this** handle"* — a guaranteed tail call, no stack growth, no
+scheduler hop. `disk_task` uses it at **both** ends of a call:
+
+```cpp
+// (A) ENTERING a child — co_await child: start the child right now, no scheduler bounce
+std::coroutine_handle<> await_suspend(std::coroutine_handle<> cont) noexcept {
+    _coro.promise()._continuation = cont;
+    return _coro;                                         // ← resume the CHILD
+}
+
+// (B) LEAVING a child — at co_return, hand control straight back to the caller
+struct final_awaiter {
+    bool await_ready() noexcept { return false; }
+    std::coroutine_handle<> await_suspend(std::coroutine_handle< promise_type > h) noexcept {
+        auto cont = h.promise()._continuation;
+        return cont ? cont : std::noop_coroutine();       // ← resume the CALLER (or stop the chain)
+    }
+    void await_resume() noexcept {}
+};
+```
+
+So a chain `A → co_await B → co_await C` threads continuations *down* (each `await_suspend` returns the child) and
+tail-resumes them *up* (each `final_awaiter` returns the stored `_continuation`), entirely without a scheduler —
+the "resumes the caller via final_suspend symmetric transfer without any scheduler round-trip" the file's header
+comment promises. `std::noop_coroutine()` is the standard "resume nothing, the chain ends here" handle.
+
+### Lifetime — the `disk_task` object *is* the frame's owner
+
+`disk_task` is **move-only** and owns its coroutine handle: the move ctor `std::exchange`es it away, and the
+destructor calls `_coro.destroy()`. So the lowering's rule — *the frame outlives every suspension and is freed
+exactly once* — is enforced here by the `disk_task`'s own RAII, not by hand. `hot_task<T>` is the already-started
+sibling `start()` returns: same three `await_*`, but its `await_ready()` is `_coro.done()`, so an I/O that
+completed synchronously never suspends at all.
+
 ## Many awaits, one frame — fewer allocations than `.thenValue`
 
 A coroutine with *N* sequential `co_await`s is still **one** frame. It's sized once, at compile time, to the
