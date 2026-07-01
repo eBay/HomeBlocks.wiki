@@ -189,6 +189,12 @@ own sequencer, with Raft as a PacificA-style configuration manager that never
 touches the data path.** That combination is only safe *because* a block volume has
 a single writer (see [The contract CRAFT owes](#the-contract-craft-owes-block-device-semantics)).
 
+![PacificA to CORFU to CRAFT: the same design elements](CRAFT-lineage.svg)
+
+*The lineage in one picture: consensus (blue) stays off the data path in all three, the
+data path (orange) gets more direct, and the sequencer (yellow) moves from an external
+service in CORFU into the single client itself in CRAFT.*
+
 ---
 
 ## The contract CRAFT owes (block-device semantics)
