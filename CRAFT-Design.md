@@ -441,6 +441,12 @@ sequenceDiagram
     Note over C,R2: Client routes only to a servable replica, so the READ PATH NEVER FETCHES.<br/>Peer fetch is resync-only.
 ```
 
+![CRAFT quorum-but-not-in-sync: LBA-overlap read routing](CRAFT-read-routing.svg)
+
+*Worked example: three replicas, quorum-durable but each committed to a different
+extent (independent commit); a read of LBA 13 that the client routes around S1's
+hole, served by S2 with no read-path fetch.*
+
 > **Two regions, split at the login dLSN `L`.** At/below `L` are prior-session
 > writes the client can't reason about per-LBA, so a member needs a full contiguous
 > fill (`Synced ≥ L`) before it serves *any* read. Above `L` are this session's
