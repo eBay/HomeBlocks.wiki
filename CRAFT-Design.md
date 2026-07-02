@@ -207,55 +207,48 @@ a single writer (see [The contract CRAFT owes](#the-contract-craft-owes-block-de
 data path (orange) gets more direct, and the sequencer (yellow) moves from an external
 service in CORFU into the single client itself in CRAFT. The bottom band places CRAFT among
 the block replicators: some carry the write through a leader or ordered chain (Ceph, EBS,
-arrays); DRBD, like CRAFT, is already leaderless single-writer broadcast, and CRAFT's delta
-over it is quorum-ack + staleness-routed reads + server-side resync, not leaderlessness
-itself.*
+arrays); DRBD, like CRAFT, is already leaderless single-writer broadcast, and CRAFT's clean
+delta over it is just two things, quorum-ack and reads from a stale replica, not
+leaderlessness itself (see the feature matrix below).*
 
 **Adjacent systems: where CRAFT sits.** The four above are conceptual *ancestors* (where
-CRAFT's ideas come from). The systems CRAFT sits *among* are block-volume replicators. They
-split into two camps by data-path topology, and CRAFT is **not** the first into the second
-camp, which is the honest framing:
+CRAFT's ideas come from). The systems CRAFT sits *among* are block-volume replicators,
+compared by feature below. The honest read of this table: CRAFT is **not** the first
+leaderless block replicator (DRBD is already there), and it shares most columns with DRBD9;
+its clean, isolated wins are exactly two, **quorum-ack** and **read from a stale replica**.
 
-*A leader or ordered chain carries the write:*
+| System | Replicas | Leaderless data path | Write hops to ack | Read hops (served by) | Quorum-ack (not sync-to-all) | Read from a *stale* replica | Server-side resync | Consensus off data path |
+|---|---|---|---|---|---|---|---|---|
+| **Ceph RBD** | N (3) | ✗ primary OSD | 2 | 1 (primary) | ✗ | ✗ | ✓ | ✓ Paxos mons |
+| **Amazon EBS** | 2 * | ✗ chain | R (chain) | 1 | ✗ commit at tail | ✗ | ✓ | ✓ Physalia |
+| **Array / controller** | 2 | ✗ controller | 2 | 1 | ✗ | ✗ | ✓ | ✗ |
+| **RAID1 (md)** | 2 | ✓ | 1 | 1 (any in-sync) | ✗ all mirrors | ✗ in-sync only | ✗ host-driven | ✗ |
+| **DRBD9** | 2–N (≤32) | ✓ | 1 | 1 (any UpToDate) | ✗ sync-to-all † | ✗ UpToDate only | ✓ peer-to-peer | ~ own quorum ‡ |
+| **CRAFT** | N (3) | ✓ | **1** | 1 (any, incl. stale) | **✓** | **✓** per-range | ✓ | ✓ Raft |
 
-- **Ceph RBD** stripes an image into RADOS objects; CRUSH maps each to a placement group
-  whose first OSD is the **primary**. Writes go client to primary to secondaries, then the
-  primary acks; reads default to the primary. Consensus (the Paxos **monitors**) agrees the
-  cluster map off the data path, which CRAFT shares, but the *data path itself* runs through
-  a per-object primary. Ceph is PacificA-shaped, not CORFU-shaped.
-- **Amazon EBS** is the closest architectural sibling on the *config* axis: single-attach
-  block with the same consensus-off-the-data-path split (its **Physalia** Paxos store handles
-  reconfiguration), but the data path is **chain replication** (a write travels head to tail
-  down the replica chain), not a broadcast. See "Why broadcast-quorum, not chain replication".
-- **Array / controller-based replication** (SCSI arrays) keeps the dirty bitmap opaque
-  *inside* the controller, the property CRAFT inverts.
+Legend: ✓ yes, ✗ no, ~ partial. **Write hops to ack** = serial network traversals before a
+write is durable: a parallel broadcast fans out in **1**, routing through a primary adds one
+(**2**), a chain adds one **per replica** (**R**); this is the latency axis in "Why
+broadcast-quorum, not chain replication" below. **Read hops** = 1 for everyone (unicast to one
+replica); the parenthetical is *which* replica is eligible, and CRAFT serves even uncommitted
+data from that replica's overlay, so it stays 1 hop with no peer fetch. `*` EBS replicates
+within an AZ as a short chain; exact count is not public. `†` DRBD9's majority quorum governs
+*write permission* (split-brain avoidance), not per-write majority-ack; a healthy protocol-C
+write is synchronous to every connected peer, so it waits for the slowest. `‡` DRBD9 quorum is
+built in, but fencing is usually delegated to an external cluster manager (Pacemaker/STONITH),
+not an embedded log.
 
-*The single writer broadcasts to all replicas (leaderless), CRAFT's own camp:*
-
-- **DRBD / RAID1** is the closest existing system, and it is **already leaderless**: a
-  single-writer *primary* (a diskless one, in DRBD9, is exactly CRAFT's remote client) ships
-  every write to *all* storage nodes with no forwarding or election among them, and DRBD9 even
-  adds **majority quorum** and distributes reads to one node. Its dirty bitmap is the
-  one-dimensional ancestor of CRAFT's per-replica Missing map. So CRAFT's contribution is
-  **not** "leaderless block replication" (DRBD ships it); it is three specific refinements on
-  that base:
-  1. **Per-write quorum-ack**, not sync-to-all: a write commits at a majority, so it never
-     waits for the *slowest up* replica (DRBD protocol C waits for every connected peer); the
-     laggard becomes `Missing` and resyncs.
-  2. **Staleness-routed reads from *partially*-synced replicas**: the client's horizon +
-     per-`(replica, LBA, dLSN)` Missing map let a read use a replica for the ranges it is
-     current on, where DRBD reads only from a fully-`UpToDate` node. The whole
-     horizon/overlay/eligibility apparatus is the price of that capability.
-  3. **Server-visible, consensus-serialized slot state**: `Missing`/`Empty`/`commit_lsn` are
-     first-class and resync is peer-to-peer from that state (DRBD's bitmap is writer-side and
-     writer-driven), with membership/fencing/watermarks carried by an embedded RAFT log rather
-     than an external cluster manager (Pacemaker/STONITH).
-
-**The honest one-liner:** leaderless single-writer block replication is **not new** (DRBD
-does it, CORFU does the direct-to-storage write for a shared log). CRAFT's bet is the
-*combination* specialized for single-attach block on a shared fabric: quorum-ack for latency,
-staleness-routed reads to use partially-synced replicas, and server-side resync from
-consensus-tracked slot state, all on a log-structured homestore substrate.
+**What the table says.** CRAFT ≈ DRBD9 on leaderlessness, 1-hop writes, single-hop reads, and
+peer resync, so those are **not** the contribution. The two cells where CRAFT stands alone are:
+(1) **quorum-ack**, which commits a write at a majority so it never waits for the slowest up
+replica (the laggard becomes `Missing` and resyncs); and (2) **read from a stale replica**,
+where the client's horizon and per-`(replica, LBA, dLSN)` Missing map let a read use a
+partially-synced replica for the ranges it is current on, which is what the whole
+horizon/overlay/eligibility apparatus exists to make safe. The **write-hops** column also
+draws the latency picture the "why not chain" argument rests on: CRAFT and DRBD commit in one
+parallel hop, Ceph takes two through a primary, and a chain (EBS) takes one per replica.
+Everything else is inherited (leaderless broadcast from DRBD, direct-to-storage writes from
+CORFU) or shared.
 
 **Why broadcast-quorum, not chain replication.** Chain replication (EBS) sends a write head
 to tail down the replica chain, one hop each, so the client uplink carries the write only
@@ -1019,9 +1012,11 @@ controller, so the copies are dumb and that one writer drives every resync. In C
 information is materialized in each replica's own slot state (Missing / Empty / the
 `commit_lsn` watermark), so replicas resync **from each other** via `SyncRSCommitLSN` +
 `FetchData` with no client in the loop. That moves resync traffic off the client and is why
-catch-up is **server-side, not writer-driven**. (This, plus quorum-ack and staleness-routed
-reads, is what separates CRAFT from DRBD, which is otherwise the same leaderless single-writer
-broadcast; see [Background](#background-raft-paxos-pacifica-corfu-and-craft).)
+catch-up is **server-side, not writer-driven** (vs md RAID1, whose host drives resync from a
+writer-side bitmap; DRBD9 also resyncs peer-to-peer, so this is a delta over RAID1, not over
+DRBD). The deltas that separate CRAFT from DRBD specifically are quorum-ack and
+staleness-routed reads; see the feature matrix in
+[Background](#background-raft-paxos-pacifica-corfu-and-craft).
 
 **The one place a contiguous watermark is right: the login dLSN `L`.** At/below `L`
 are prior-session writes whose LBAs the client cannot name, so it can't run the

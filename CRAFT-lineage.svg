@@ -142,10 +142,10 @@
 <text x="908.0" y="1031.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="bold" fill="#7a3d05" text-anchor="middle">LEADERLESS BROADCAST  (1 writer to all replicas)</text>
 <rect x="712.0" y="1044.0" width="192.0" height="54.0" rx="7" fill="#fff6ea" stroke="#c0620d" stroke-width="1.3"/>
 <text x="808.0" y="1066.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">DRBD / RAID1</text>
-<text x="808.0" y="1083.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="9" font-weight="normal" fill="#4b5563" text-anchor="middle">sync-to-all, writer resync</text>
+<text x="808.0" y="1083.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="9" font-weight="normal" fill="#4b5563" text-anchor="middle">sync-to-all; reads: in-sync</text>
 <rect x="912.0" y="1044.0" width="192.0" height="54.0" rx="7" fill="#f8c291" stroke="#c0620d" stroke-width="1.3"/>
 <text x="1008.0" y="1066.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#7a3d05" text-anchor="middle">CRAFT</text>
-<text x="1008.0" y="1083.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="9" font-weight="normal" fill="#7a3d05" text-anchor="middle">quorum-ack, server resync</text>
+<text x="1008.0" y="1083.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="9" font-weight="normal" fill="#7a3d05" text-anchor="middle">quorum-ack; reads: stale-ok</text>
 <text x="580.0" y="1132.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="normal" fill="#4b5563" text-anchor="middle" font-style="italic">CRAFT's delta over DRBD is not leaderlessness (DRBD has it): it is quorum-ack (never waits for the slowest replica) plus staleness-routed reads from partially-synced replicas.</text>
 <line x1="30" y1="1158" x2="1130" y2="1158" stroke="#e5e7eb" stroke-width="1"/>
 <text x="580.0" y="1178.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12.5" font-weight="bold" fill="#1f2937" text-anchor="middle">Consensus stays off the data path in all three (dashed, above the nodes).</text>
