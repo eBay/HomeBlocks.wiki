@@ -94,4 +94,5 @@
 <text x="475.0" y="531" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#15803d" text-anchor="middle">data</text>
 <text x="20" y="548" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">Readability = no Missing slot ≤ H that OVERLAPS the read's LBA (not “no holes”): a hole on an unrelated LBA does not block the read.</text>
 <text x="20" y="567" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">The client routes around holes, so the READ PATH NEVER FETCHES. Peer fetch is resync-only.</text>
+<text x="20" y="586" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11.5" font-weight="normal" fill="#4b5563" text-anchor="start" font-style="italic">Precondition (satisfied by all three replicas here): a replica must also be filled to the login watermark L (Synced ≥ L) before it serves any read.</text>
 </svg>
