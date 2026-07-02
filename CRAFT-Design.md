@@ -66,7 +66,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 | **commit_lsn (≡ Synced)** | The *contiguous* committed prefix on a replica (Empty slots skipped): everything ≤ it is present and applied. The fill watermark. |
 | **rs_commit_lsn** | The replica-set commit LSN chosen at login = `max(quorum.last_append)`. |
 | **L** (login dLSN) | The `dLSN` login returns (= `rs_commit_lsn`). Boundary at/below (≤) which the client cannot name a write's LBA (prior-session data). |
-| **H** (readLSN / horizon) | The client's *contiguous quorum-acked prefix*, stamped on each read; the read reflects writes ≤ `H`. |
+| **H** (readLSN / horizon) | Per-read horizon: the read reflects writes ≤ `H`. Normally the client's *contiguous quorum-acked prefix*; precisely, a read may carry any `H` provided no *unresolved* slot ≤ `H` overlaps its range (see the failed-write note in Resync). |
 | **startLSN** | The joining member's promotion watermark and its backlog/tail boundary. Initialized to the replica-set `dLSN` at the moment of the member change; advanced to the pinned CP's `commit_lsn` by each snapshot (re-)pin (recorded in snapshot metadata). Promotion requires the member's `commit_lsn ≥` the *current* `startLSN`. |
 
 **Slot / write states** (a slot is one `dLSN` on one replica)
@@ -76,7 +76,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 | **Appended** | Data is in the journal and durable at quorum. Readable on an eligible replica: served from the journal-tail overlay until applied. |
 | **Committed** | Applied to the LBA index, strictly in `dLSN` order at the contiguous commit frontier. An apply/reclaim state, not a readability gate. |
 | **Missing** | A write known to exist but not held here; must be fetched from a peer (or declared Empty). |
-| **Empty** | A slot proven never quorum-durable (a quorum of nodes is positively known to lack it); a permanent no-op hole that commit skips. A non-responding minority may still hold data there; the reconciliation rule (see Resync) discards it. |
+| **Empty** | A slot proven never quorum-durable (a quorum of nodes positively known to lack it). Declared **only by the leader**; the verdict rides `SyncRSCommitLSN` (`empty_slots[]`) or the login. A permanent no-op hole that commit skips. A non-responding minority may still hold data there; the reconciliation rule (see Resync) discards it. |
 
 **Consensus & session**
 
@@ -96,7 +96,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 
 | Term | Meaning |
 |---|---|
-| **SyncRSCommitLSN** | RAFT entry that advances the replica-set commit watermark; the primary resync trigger. Carries the `client_token` so replicas can verify it belongs to the current session. |
+| **SyncRSCommitLSN** | RAFT entry that advances the replica-set commit watermark; the primary resync trigger. Carries the `client_token` (session verification) and the leader's `empty_slots[]` verdicts; the leader resolves every slot ≤ the watermark before proposing. |
 | **InternalLogin** | RAFT entry that sets `client_token` + `term` (single-writer enforcement). |
 | **InternalLogout** | RAFT entry recording logout / lease expiry: marks "no active client" and authorizes the leader stand-in. |
 | **lease** | Locally-evaluated client liveness (the watchdog); acted on only once `InternalLogout` commits. |
@@ -561,15 +561,21 @@ replication in the background. (A slot ≤ `L` held by the leader alone means it
 other holder is already unavailable; losing the leader too before resync heals is a
 second failure, the same dual-failure accounting as the reconfiguration live-tail
 note.) Above `L`, the client advances `H` with its own contiguous quorum-acked
-prefix.
+prefix. `H` is per-read, and the precise safety rule is: a read may carry any `H`
+provided no **unresolved** slot ≤ `H` overlaps its range (a failed sub-quorum write
+is unresolved until the leader's round fills or Empties it; see Resync). So a failed
+write fences only the ranges it overlaps, never the whole horizon: acked writes
+above it stay readable.
 
 ---
 
 ## Resync / catch-up: the FetchData loop
 
 `SyncRSCommitLSN` is the primary recovery mechanism. It carries only an LSN
-watermark (no data). On apply, a replica that is behind pulls the missing slots
-from its peers (broadcast + accumulate), then advances its commit watermark.
+watermark plus `Empty` verdicts (no data). The **leader resolves every unresolved
+slot ≤ the watermark before proposing** (below); on apply, a replica that is behind
+fills its missing slots from its peers, obeys the verdict list, then advances its
+commit watermark.
 
 ```mermaid
 sequenceDiagram
@@ -578,55 +584,87 @@ sequenceDiagram
     participant S3 as Lagging replica (S3)
     participant P as Ahead peer (S2)
 
-    Note over L,P: Trigger: login / keepalive watchdog /<br/>periodic checkpoint (every N LSNs)
-    L->>S3: RAFT replicate SyncRSCommitLSN(N, token)
-    L->>P: RAFT replicate SyncRSCommitLSN(N, token)
+    Note over L,P: Trigger: login / keep_alive watchdog / periodic checkpoint<br/>(every N LSNs) / client request (failed write)
+    Note over L: leader resolves every unresolved slot <= N first:<br/>fetch it from a holder, or record an Empty verdict on<br/>quorum-lacks evidence. never proposes past an unresolved slot
+    L->>S3: RAFT replicate SyncRSCommitLSN(N, token, empty_slots[])
+    L->>P: RAFT replicate SyncRSCommitLSN(N, token, empty_slots[])
 
     Note over S3: on apply: last_append < N<br/>=> missing slots {m1..mk} <= N
     loop until no missing slot <= N
-        S3->>P: FetchData([missing lsns]) broadcast
-        S3->>L: FetchData([missing lsns]) broadcast
+        S3->>P: FetchData([missing lsns])
+        S3->>L: FetchData([missing lsns])
         P-->>S3: JournalSlot[] {lsn,lba,len,data | is_empty | omitted}
         L-->>S3: JournalSlot[] {lsn,lba,len,data | is_empty | omitted}
-        alt slot present on any peer
-            Note over S3: append to journal.<br/>last_append = max(last_append, lsn).<br/>drop from missing set
-        else quorum positively lacks the slot (not-present / known-Empty)
-            Note over S3: mark slot Empty (permanent no-op hole).<br/>commit may advance past it
-        end
+        Note over S3: fill present slots (leader guaranteed to hold<br/>every non-Empty slot <= N). slots in empty_slots[] are<br/>permanent no-op holes: discard any local data there
     end
     Note over S3: commit_lsn = N (contiguous Synced<br/>watermark advances through N)
 
     Note over L,P: New/replacement member: bulk BACKLOG (<= startLSN) arrives first<br/>via the snapshot path (CP-sourced index+blocks). THIS loop fills the<br/>tail. Promote learner -> voter when commit_lsn >= startLSN.
 ```
 
-**Declaring `Empty` (precise rule).** `FetchData` returns one of *present+data*,
+**Declaring `Empty` (leader verdict).** `FetchData` returns one of *present+data*,
 *not-present-here*, or *known-Empty*, per slot. The peer's obligation is exact: it
-returns `is_empty=true` **only** for a slot it has *positively* marked `Empty` in a prior
-resync cycle; for a slot merely absent from its journal it **omits the entry** from the
+returns `is_empty=true` **only** for a slot it has *positively* marked `Empty` (via a
+prior verdict); for a slot merely absent from its journal it **omits the entry** from the
 response (that reads as *not-present-here*). So a responder never reports `Empty` for data
-it simply lacks, which is what keeps "quorum says Empty" from being spoofed by absence.
-A lagging replica **broadcasts** `FetchData` to
-its peers and accumulates responses; it marks a slot **Empty** only when a **quorum of
-nodes is positively known to lack it** (not-present / known-Empty). The fetcher counts
-itself toward that quorum: its own journal genuinely lacks what it is fetching, so with
-N=3 the fetcher plus one confirming peer suffices. This is safe by quorum intersection:
-any quorum known to lack the slot intersects every possible write quorum, so a
-quorum-durable write can never be declared `Empty`. Non-responders never count; slots
-whose confirming quorum cannot be assembled **stall** as `Missing` rather than
-defaulting to `Empty`. Commit advances past `Empty` slots but never past an
-unresolved **Missing** one.
+it simply lacks. The **verdict itself is made in exactly one place: the leader**, as a
+precondition of proposing `SyncRSCommitLSN(N)`. The leader resolves every unresolved slot
+≤ `N`: it **fetches** the slot from any holder (after which it can serve it to the
+others), or, when a **quorum of nodes is positively known to lack it** (itself included;
+non-responders never count), records an **`Empty` verdict**. With N=3 the leader plus one
+confirming peer suffices, and it is safe by quorum intersection: any quorum known to lack
+a slot intersects every possible write quorum, so a quorum-durable write can never be
+declared `Empty`. If the leader can assemble neither a copy nor a confirming quorum, it
+does **not** propose past the slot. Verdicts ride the entry (`empty_slots[]`), so
+fill-vs-Empty is **RAFT-serialized**: replicas never declare `Empty` unilaterally (two
+replicas racing under asymmetric reachability could otherwise diverge, one filling from
+a holder while the other declares `Empty` off a timeout), they fill present slots and
+obey the verdict list. Commit advances past `Empty` slots but never past an unresolved
+**Missing** one. This makes mid-session resync structurally identical to login Phase 1b.
 
 **Reconciliation (Empty beats held data).** A replica can hold *Appended* data in a
-slot the replica set has since declared `Empty` (e.g. it was down through the login
-that declared it). On learning the verdict (during its own resync or login apply) it
-**discards that data**. This is safe for the same reason login truncation is safe: a
-declared-`Empty` slot was provably never quorum-durable, so the data was never acked,
-and discarding it is what keeps replicas convergent.
+slot the leader has since declared `Empty` (e.g. it was unreachable during the verdict
+round). On applying the entry that carries the verdict (or the login entries, for
+login-declared Empties) it **discards that data**. This is safe for the same reason
+login truncation is safe: a verdict-`Empty` slot was provably never quorum-durable, so
+the data was never acked, and discarding it is what keeps replicas convergent. Held
+data can never have been *applied* before the verdict arrives, because of the
+resolved-prefix rule below.
+
+**Resolving a failed (sub-quorum) write.** A write that reaches only a minority (slot
+`k` lands on A alone; B and C never ack) is surfaced to the app as an IO error: it was
+never acked, so its outcome is *undefined* and both futures are legal. The client does
+**not** undo anything (it cannot even distinguish "B never appended" from "B appended
+and the ack was lost"); it **requests an immediate resolution round** (the
+client-request `SyncRSCommitLSN` trigger) instead of waiting for the periodic cadence.
+The leader resolves `k` like any other slot: fetch it from A, in which case the failed
+write simply completes late (the same benign false-include as the login watermark), or
+verdict it `Empty` if A is unreachable (A discards its copy via reconciliation when it
+rejoins). The failed slot is **never reused**: a retry of the same app write gets a
+fresh `dLSN`. Two invariants keep the unresolved window safe:
+
+1. **Resolved-prefix-only.** The client's commit targets and the leader's sync
+   watermarks only ever cover *resolved* slots, so no replica, **including the holder
+   A**, applies `k` before the verdict. No un-apply path is ever needed.
+2. **Unresolved-slot read fencing (client).** An unresolved slot acts like a Missing
+   slot on *every* replica in the client's map. A read of a range it overlaps either
+   runs at a horizon below it (serving the old data, which is stable under both
+   futures) or, if the range also carries a later **acked** write, **stalls** until
+   resolution: stalling is contract-compliant, while serving stale data for an acked
+   write, or serving the unresolved data that an `Empty` verdict would then take back,
+   is not. Ranges that do not overlap the failed slot are unaffected: acked writes
+   above it stay readable throughout (per-read `H` + overlay).
 
 **Truncation is login-only.** `SyncRSCommitLSN` apply (watchdog / periodic) **never
 truncates**: above-watermark appends are the live tail the current client is still
 writing. Truncation above `rs_commit_lsn` is a **login-only** action, performed by the
-leader on every member (itself included) after `InternalLogin` commits.
+leader on every member (itself included) after `InternalLogin` commits. A member that
+**missed the login truncates itself**: applying the login entries from the RAFT log
+reveals a stale-term tail above the synced watermark, which it drops before anything
+else. That ordering is load-bearing because **the new session reuses slot numbers**
+above `rs_commit_lsn`: a replica cannot accept a new-term write before applying
+`InternalLogin` (the term check rejects it), and applying `InternalLogin` is exactly
+where it truncates, so stale-session and new-session data can never coexist in a slot.
 
 ---
 
@@ -872,6 +910,16 @@ the leader-stand-in having pre-driven resync while detached.
   with `all_committed_lsn` computed by the client and piggybacked on
   `keep_alive`/writes (exact convergence at login); a silent member freezes it
   until the retention window relegates that member to baseline resync.
+- **Empty is a leader verdict** (replaces per-replica declaration, which races a
+  concurrent fill under asymmetric reachability): the leader resolves every slot ≤
+  `N` (fetch from a holder, or verdict on quorum-lacks evidence, itself included)
+  before proposing `SyncRSCommitLSN(N)`; verdicts ride the entry (`empty_slots[]`);
+  replicas obey and never declare unilaterally. Mid-session resync = login Phase 1b.
+- **Failed-write (sub-quorum) resolution**: error to the app, then resolve forward
+  (fill-or-Empty) via a client-requested sync round; the `dLSN` is never reused;
+  commit targets and sync watermarks cover only *resolved* slots (so a holder never
+  applies pre-verdict); the client read-fences ranges overlapping an unresolved slot
+  (stall beats stale-or-unstable).
 - **Session fencing**: a login-scoped **quiesce barrier** (an `is_login`
   poll flag) fences the prior writer at the login poll, turning a would-be silent
   ack-then-truncate into an explicit reject; the attach layer is *also* expected to
@@ -903,7 +951,7 @@ Full per-story acceptance criteria live in the repo at
 | **S2** | Write path (`write`: term check, journal append, `last_append` update, out-of-order tolerant, zero-copy) | S1 |
 | **S3** | Commit + Read path (`commit`/`keep_alive` advance the in-order apply frontier + reclaim; `read` carries horizon `H`, client-routed by LBA-overlap, served from the index or the **journal-tail overlay**, **no read-path fetch, no index write on reads**; watchdog) | S2 |
 | **S4** | Truncate (drop journal entries above an LSN; clear Missing above it) | S1 |
-| **S5** | RAFT entries: `SyncRSCommitLSN` + `InternalLogin` apply; periodic checkpoint | S1, S6 |
+| **S5** | RAFT entries: `SyncRSCommitLSN` (leader pre-resolution + `empty_slots[]` verdicts) + `InternalLogin` apply; checkpoint triggers (periodic / watchdog / client-requested) | S1, S6 |
 | **S6** | Peer data exchange: `get_lsns`/`get_rs_commit_lsn`, `fetch_data` | S1 |
 | **S7** | Login orchestration (leader-side; watermark = `max(quorum.last_append)`) | S2, S4, S5, S6 |
 | **S8** | CRAFT volume lifecycle: create multi-member group, recover state from journal/superblock | S1 |
