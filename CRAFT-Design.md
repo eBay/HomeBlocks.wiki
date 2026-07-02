@@ -420,7 +420,13 @@ sequenceDiagram
 The watermark `rs_commit_lsn = max(quorum.last_append)` is **forced**, not a tuning
 choice; see [the recovery-watermark deep-dive](#1-the-recovery-watermark-maxquorumlast_append-is-forced).
 The poll set includes the leader itself (its `{my_commit, my_append}` ride the
-request), so the `max` is taken over a quorum of the full member set.
+request), so the `max` is taken over a quorum of the full member set. Only
+`last_append` feeds the watermark; the polled `commit_lsn` serves the *other* jobs of
+this RPC: it is a contiguity certificate (everything ≤ it is applied on that member,
+no holes), so it bounds the leader's fetch-or-verdict work to `(min commit,
+rs_commit]`, seeds the journal-reclaim floor (`all_committed_lsn`, the leader's only
+source when no client is attached), and carries the reconfig promotion gate on
+watchdog polls.
 
 **Everything on this page is per-partition**: one `CraftReplDev`, one RAFT group,
 one term, one login, one `dLSN` space per partition. A client attached to a
