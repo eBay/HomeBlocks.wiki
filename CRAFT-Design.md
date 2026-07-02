@@ -22,6 +22,7 @@
 - [Decisions already made](#decisions-already-made)
 - [Open items](#open-items)
 - [Implementation work breakdown](#implementation-work-breakdown)
+- [References](#references)
 
 ---
 
@@ -207,48 +208,68 @@ a single writer (see [The contract CRAFT owes](#the-contract-craft-owes-block-de
 data path (orange) gets more direct, and the sequencer (yellow) moves from an external
 service in CORFU into the single client itself in CRAFT. The bottom band places CRAFT among
 the block replicators: some carry the write through a leader or ordered chain (Ceph, EBS,
-arrays); DRBD, like CRAFT, is already leaderless single-writer broadcast, and CRAFT's clean
-delta over it is just two things, quorum-ack and reads from a stale replica, not
-leaderlessness itself (see the feature matrix below).*
+arrays); DRBD and RAID1 are already leaderless single-writer broadcast, and CRAFT's one clean
+data-path delta is quorum-ack (never wait for the slowest replica); the rest (leaderless,
+stale-replica reads, peer resync) it shares and refines, not invents (see the feature matrix
+below).*
 
 **Adjacent systems: where CRAFT sits.** The four above are conceptual *ancestors* (where
 CRAFT's ideas come from). The systems CRAFT sits *among* are block-volume replicators,
 compared by feature below. The honest read of this table: CRAFT is **not** the first
-leaderless block replicator (DRBD is already there), and it shares most columns with DRBD9;
-its clean, isolated wins are exactly two, **quorum-ack** and **read from a stale replica**.
+leaderless block replicator (DRBD is already there) and **not** the first to read from a stale
+replica (RAID1 does that too); it shares most columns with DRBD9/RAID1, and its **one** clean,
+isolated win is **quorum-ack**. Everything else it inherits or refines.
 
-| System | Replicas | Leaderless data path | Write hops to ack | Read hops (served by) | Quorum-ack (not sync-to-all) | Read from a *stale* replica | Server-side resync | Consensus off data path |
+| System | Replicas | Leaderless data path | Write hops to ack | Read hops | Quorum-ack (not sync-to-all) | Read from a *stale* replica | Server-side resync | Consensus off data path |
 |---|---|---|---|---|---|---|---|---|
 | **Ceph RBD** | N (3) | ✗ primary OSD | 2 | 1 (primary) | ✗ | ✗ | ✓ | ✓ Paxos mons |
 | **Amazon EBS** | 2 * | ✗ chain | R (chain) | 1 | ✗ commit at tail | ✗ | ✓ | ✓ Physalia |
 | **Array / controller** | 2 | ✗ controller | 2 | 1 | ✗ | ✗ | ✓ | ✗ |
-| **RAID1 (md)** | 2 | ✓ | 1 | 1 (any in-sync) | ✗ all mirrors | ✗ in-sync only | ✗ host-driven | ✗ |
-| **DRBD9** | 2–N (≤32) | ✓ | 1 | 1 (any UpToDate) | ✗ sync-to-all † | ✗ UpToDate only | ✓ peer-to-peer | ~ own quorum ‡ |
-| **CRAFT** | N (3) | ✓ | **1** | 1 (any, incl. stale) | **✓** | **✓** per-range | ✓ | ✓ Raft |
+| **RAID1 (md)** | 2 | ✓ | 1 | 1 | ✗ all mirrors | ✓ coarse § | ✗ host-driven | ✗ |
+| **DRBD9** | 2–N (≤32) | ✓ | 1 | 1 | ✗ sync-to-all † | ~ gated ¶ | ✓ peer-to-peer | ~ own quorum ‡ |
+| **CRAFT** | N (3) | ✓ | 1 | 1 | **✓** | ✓ per-write | ✓ | ✓ Raft |
 
 Legend: ✓ yes, ✗ no, ~ partial. **Write hops to ack** = serial network traversals before a
 write is durable: a parallel broadcast fans out in **1**, routing through a primary adds one
 (**2**), a chain adds one **per replica** (**R**); this is the latency axis in "Why
 broadcast-quorum, not chain replication" below. **Read hops** = 1 for everyone (unicast to one
-replica); the parenthetical is *which* replica is eligible, and CRAFT serves even uncommitted
-data from that replica's overlay, so it stays 1 hop with no peer fetch. `*` EBS replicates
-within an AZ as a short chain; exact count is not public. `†` DRBD9's majority quorum governs
-*write permission* (split-brain avoidance), not per-write majority-ack; a healthy protocol-C
-write is synchronous to every connected peer, so it waits for the slowest. `‡` DRBD9 quorum is
-built in, but fencing is usually delegated to an external cluster manager (Pacemaker/STONITH),
-not an embedded log.
+replica); CRAFT serves even uncommitted data from that replica's overlay, so it stays 1 hop
+with no peer fetch. `*` EBS replicates within an AZ as a short chain; exact count is not
+public. `†` DRBD9's majority quorum governs *write permission* (split-brain avoidance), not
+per-write majority-ack; a healthy protocol-C write is synchronous to every connected peer, so
+it waits for the slowest. `‡` DRBD9 quorum is built in, but fencing is usually delegated to an
+external cluster manager (Pacemaker/STONITH). `§` md RAID1 **already** serves reads from a
+partially-synced mirror: `read_balance` picks a rebuilding disk for sectors below its
+`recovery_offset` watermark, and the write-intent bitmap lets it route around dirty regions.
+This is coarse (linear watermark / region bitmap) and 2-way; CRAFT's version is per-`dLSN`,
+N-way, and client-routed (the "multi-dimensional dirty-bitmap" of the read deep-dive). `¶` DRBD
+gates application reads on an `UpToDate` peer; serving from a resyncing (SyncTarget) node is not
+the normal path.
 
-**What the table says.** CRAFT ≈ DRBD9 on leaderlessness, 1-hop writes, single-hop reads, and
-peer resync, so those are **not** the contribution. The two cells where CRAFT stands alone are:
-(1) **quorum-ack**, which commits a write at a majority so it never waits for the slowest up
-replica (the laggard becomes `Missing` and resyncs); and (2) **read from a stale replica**,
-where the client's horizon and per-`(replica, LBA, dLSN)` Missing map let a read use a
-partially-synced replica for the ranges it is current on, which is what the whole
-horizon/overlay/eligibility apparatus exists to make safe. The **write-hops** column also
-draws the latency picture the "why not chain" argument rests on: CRAFT and DRBD commit in one
-parallel hop, Ceph takes two through a primary, and a chain (EBS) takes one per replica.
-Everything else is inherited (leaderless broadcast from DRBD, direct-to-storage writes from
-CORFU) or shared.
+**What the table says (honestly).** CRAFT shares most of this table with DRBD9/RAID1:
+leaderless, 1-hop writes, single-hop reads, peer resync, and even reading from a
+partially-synced replica (RAID1 pioneered that with its recovery watermark). The **one** column
+where CRAFT is genuinely alone among these block replicators is **quorum-ack**: it commits a
+write at a majority, so a write never waits for the slowest *up* replica (the laggard becomes
+`Missing` and resyncs), the latency-under-a-slow-replica property none of the sync-to-all
+systems have. The stale-replica read is **not** new either; CRAFT *generalizes* RAID1's 1-D
+watermark to a per-`(replica, LBA, dLSN)`, N-way, client-routed map, a granularity refinement,
+not a new capability. The **write-hops** column draws the latency picture the "why not chain"
+argument rests on. Net: **CRAFT is a refinement of the DRBD/RAID1 line** (quorum-ack for
+latency, finer-grained dirty state, consensus-integrated membership/fencing) on a
+log-structured homestore substrate, not a new category. That is the honest claim, and it is
+still worth building.
+
+**Related work (closest prior art).** Beyond the ancestors above and the matrix systems, the
+nearest published designs are: **Hermes** (ASPLOS 2020), a broadcast-based, leaderless,
+linearizable protocol with logical timestamps and local reads, which CRAFT resembles minus the
+multi-writer invalidation machinery that single-attach lets it drop; **CRAQ** (USENIX ATC
+2009), which apportions reads across chain replicas with versioned entries and a tail check for
+dirty objects; **ABD** (Attiya, Bar-Noy, Dolev, JACM 1995), the classic majority-quorum
+replicated register that a block device is an array of; **Dynamo** (SOSP 2007), quorum writes
+with last-writer-wins and hinted handoff, the lineage of CRAFT's merge key and Missing-map
+resync; and **Longhorn** (CNCF), the closest shipping single-writer fan-out block engine. Full
+citations in [References](#references).
 
 **Why broadcast-quorum, not chain replication.** Chain replication (EBS) sends a write head
 to tail down the replica chain, one hop each, so the client uplink carries the write only
@@ -1014,8 +1035,9 @@ information is materialized in each replica's own slot state (Missing / Empty / 
 `FetchData` with no client in the loop. That moves resync traffic off the client and is why
 catch-up is **server-side, not writer-driven** (vs md RAID1, whose host drives resync from a
 writer-side bitmap; DRBD9 also resyncs peer-to-peer, so this is a delta over RAID1, not over
-DRBD). The deltas that separate CRAFT from DRBD specifically are quorum-ack and
-staleness-routed reads; see the feature matrix in
+DRBD). The one clean data-path delta that separates CRAFT from DRBD is quorum-ack; the
+stale-replica read this map enables is a *finer-grained* (per-`dLSN`, N-way) version of what
+md RAID1's recovery watermark already does, not a new capability. See the feature matrix in
 [Background](#background-raft-paxos-pacifica-corfu-and-craft).
 
 **The one place a contiguous watermark is right: the login dLSN `L`.** At/below `L`
@@ -1136,3 +1158,49 @@ Full per-story acceptance criteria live in the repo at
 **Development scaffold:** all of this is implementable and testable now with
 multiple in-process `HomeBlkDisk` instances making direct API calls (catch-up is
 just inter-instance calls) in parallel with real-transport selection.
+
+---
+
+## References
+
+**Consensus.**
+
+1. Ongaro, D., and Ousterhout, J. *In Search of an Understandable Consensus Algorithm (Raft).*
+   USENIX ATC, 2014. https://raft.github.io/raft.pdf
+2. Lamport, L. *The Part-Time Parliament.* ACM Transactions on Computer Systems 16(2), 1998.
+   (Paxos.)
+
+**Replication protocols.**
+
+3. Lin, W., Yang, M., Zhang, L., and Zhou, L. *PacificA: Replication in Log-Based Distributed
+   Storage Systems.* Microsoft Research, MSR-TR-2008-25, 2008.
+4. Balakrishnan, M., Malkhi, D., Prabhakaran, V., Wobber, T., Wei, M., and Davis, J. D.
+   *CORFU: A Shared Log Design for Flash Clusters.* USENIX NSDI, 2012.
+5. van Renesse, R., and Schneider, F. B. *Chain Replication for Supporting High Throughput and
+   Availability.* USENIX OSDI, 2004.
+6. Terrace, J., and Freedman, M. J. *Object Storage on CRAQ: High-Throughput Chain Replication
+   for Read-Mostly Workloads.* USENIX ATC, 2009.
+7. Katsarakis, A., Gavrielatos, V., Katebzadeh, M. R. S., Joshi, A., Dragojevic, A., Grot, B.,
+   and Nagarajan, V. *Hermes: A Fast, Fault-Tolerant and Linearizable Replication Protocol.*
+   ASPLOS, 2020. https://arxiv.org/abs/2001.09804
+8. Attiya, H., Bar-Noy, A., and Dolev, D. *Sharing Memory Robustly in Message-Passing Systems
+   (ABD).* Journal of the ACM 42(1), 1995.
+
+**Storage systems.**
+
+9. Brooker, M., Chen, T., and Ping, F. *Millions of Tiny Databases.* USENIX NSDI, 2020.
+   (Amazon EBS chain replication and the Physalia configuration store.)
+10. Weil, S. A., Brandt, S. A., Miller, E. L., Long, D. D. E., and Maltzahn, C. *Ceph: A
+    Scalable, High-Performance Distributed File System.* USENIX OSDI, 2006. (RBD / RADOS.)
+11. DeCandia, G., Hastorun, D., Jampani, M., et al. *Dynamo: Amazon's Highly Available
+    Key-value Store.* ACM SOSP, 2007.
+12. LINBIT. *The DRBD 9.0 User's Guide.* https://linbit.com/drbd-user-guide/drbd-guide-9_0-en/
+13. The Linux Kernel. *RAID arrays (md).* https://docs.kernel.org/admin-guide/md.html
+14. Longhorn (CNCF). *Cloud-Native Distributed Block Storage for Kubernetes.*
+    https://longhorn.io
+
+**HomeBlocks substrate.**
+
+15. eBay. *HomeStore* (storage engine: journal / index / blkdata / RAFT / CP) and *HomeObject*
+    (blob store; the snapshot + `replace_member` template CRAFT follows).
+    https://github.com/eBay/HomeStore, https://github.com/eBay/HomeObject
