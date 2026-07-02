@@ -329,6 +329,16 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 > without keeping entries or membership static forever. Learners are excluded from
 > the min (the snapshot path covers them); when detached, the stand-in leader
 > computes and distributes the same value via its polls.
+>
+> **The snapshot trigger for a returning voter is the RAFT log itself.** CRAFT
+> compacts its (tiny) RAFT log below the `SyncRSCommitLSN` entry at the reclaim
+> floor, so a member that missed more than the retention window is necessarily
+> behind the compacted log, and nuraft's standard too-far-behind snapshot machinery
+> fires with the same four listener callbacks reconfiguration uses. Data-behind
+> alone would never trip nuraft (data is not in the log); tying compaction to the
+> floor is what makes the existing machinery see it. After the snapshot, the tail
+> fills via the normal FetchData loop; no promotion gate applies (the member is
+> already a voter).
 
 ---
 
@@ -559,7 +569,9 @@ replica's `commit_lsn`); staying **conservatively stale** when unsure (treat a s
 Missing, route elsewhere) is safe, at the cost of under-using a replica. From the same
 reports it computes **`all_committed_lsn`** (the set-wide min) and piggybacks it on its
 next `keep_alive`/write, letting members reclaim journal opportunistically (see the
-journal-backing note). After login
+journal-backing note). The map is interval-compressed and **bounded**: on overflow it
+collapses that replica to a single dirty-window summary (ineligible for reads until the
+`commit_lsn` certificate clears it; see the degraded-member note in Resync). After login
 the client initializes the horizon **`H := L`**: every slot ≤ `L` is held by the
 fully-filled login leader, and the `Synced ≥ L` gate routes reads at that horizon
 only to filled members, so reads are safe there while Phase-2 resync restores full
@@ -660,6 +672,22 @@ fresh `dLSN`. Two invariants keep the unresolved window safe:
    write, or serving the unresolved data that an `Empty` verdict would then take back,
    is not. Ranges that do not overlap the failed slot are unaffected: acked writes
    above it stay readable throughout (per-read `H` + overlay).
+
+**Degraded member: bounded Missing tracking and re-admission.** Missing sets are
+interval-compressed on both sides (a contiguous outage is one range, not one entry
+per write), and the client's per-replica map is **bounded**: past the bound it
+collapses to a single summary, "dirty over `(X, Y]`, LBAs unknown", keeping live
+tracking above `Y` while the member is reachable. A summarized member serves **no
+reads** (an unknown-LBA window can overlap anything): the window behaves exactly
+like the below-`L` region, a stretch whose LBAs the client cannot name, healed only
+by a full contiguous fill. The client keeps broadcasting writes and `keep_alive` to
+it while reachable (the live edge stays warm, so resync owes only the window) and
+may fire the client-requested sync trigger to hurry healing. **Re-admission needs no
+new machinery**: the `commit_lsn` contiguity certificate in each `keep_alive` /
+`get_lsns` response clears the summary once it reaches `Y`, the same rule that
+prunes individual Missing entries. A member whose window fell past the journal
+retention floor takes the snapshot path instead; see the journal-backing note for
+the compaction tie that triggers it.
 
 **Truncation is login-only.** `SyncRSCommitLSN` apply (watchdog / periodic) **never
 truncates**: above-watermark appends are the live tail the current client is still
@@ -926,6 +954,12 @@ the leader-stand-in having pre-driven resync while detached.
   commit targets and sync watermarks cover only *resolved* slots (so a holder never
   applies pre-verdict); the client read-fences ranges overlapping an unresolved slot
   (stall beats stale-or-unstable).
+- **Bounded Missing tracking**: interval-compressed maps; on overflow the client
+  collapses a replica to a dirty-window summary (read-ineligible, still receiving
+  writes and `keep_alive`), re-admitted by the `commit_lsn` contiguity certificate.
+  **RAFT-log compaction is tied to the journal reclaim floor**, so a voter that
+  falls past the retention window becomes log-behind and nuraft's standard snapshot
+  machinery (the same four callbacks) catches it up: no separate trigger to build.
 - **Session fencing**: a login-scoped **quiesce barrier** (an `is_login`
   poll flag) fences the prior writer at the login poll, turning a would-be silent
   ack-then-truncate into an explicit reject; the attach layer is *also* expected to
@@ -960,7 +994,7 @@ Full per-story acceptance criteria live in the repo at
 | **S5** | RAFT entries: `SyncRSCommitLSN` (leader pre-resolution + `empty_slots[]` verdicts) + `InternalLogin` apply; checkpoint triggers (periodic / watchdog / client-requested) | S1, S6 |
 | **S6** | Peer data exchange: `get_lsns`/`get_rs_commit_lsn`, `fetch_data` | S1 |
 | **S7** | Login orchestration (leader-side; watermark = `max(quorum.last_append)`) | S2, S4, S5, S6 |
-| **S8** | CRAFT volume lifecycle: create multi-member group, recover state from journal/superblock | S1 |
+| **S8** | CRAFT volume lifecycle: create multi-member group, recover state from journal/superblock; journal reclaim floor + RAFT-log compaction tied to it (the returning-voter snapshot trigger) | S1 |
 | **S9** | `CraftConnector` frontend (transport-agnostic; in-process scaffold first) | S2, S3, S7 |
 | **S10** | Reconfiguration: `replace_member` integration + 4 snapshot callbacks (CP-sourced payload, homeobject-modeled) + `commit_lsn ≥ startLSN` promotion gate + logout/lease record + leader self-election + re-login on complete | S5, S6, S8 |
 
