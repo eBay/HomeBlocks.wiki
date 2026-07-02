@@ -205,33 +205,86 @@ a single writer (see [The contract CRAFT owes](#the-contract-craft-owes-block-de
 
 *The lineage in one picture: consensus (blue) stays off the data path in all three, the
 data path (orange) gets more direct, and the sequencer (yellow) moves from an external
-service in CORFU into the single client itself in CRAFT. The bottom band places CRAFT
-among the block replicators it displaces: all of them keep a primary or controller in the
-data path; CRAFT alone is leaderless.*
+service in CORFU into the single client itself in CRAFT. The bottom band places CRAFT among
+the block replicators: some carry the write through a leader or ordered chain (Ceph, EBS,
+arrays); DRBD, like CRAFT, is already leaderless single-writer broadcast, and CRAFT's delta
+over it is quorum-ack + staleness-routed reads + server-side resync, not leaderlessness
+itself.*
 
-**Adjacent systems: what CRAFT displaces.** The four above are conceptual *ancestors*
-(where CRAFT's ideas come from). The systems CRAFT actually *replaces* are block-volume
-replicators, and they cluster on the primary-copy side, none of them leaderless:
+**Adjacent systems: where CRAFT sits.** The four above are conceptual *ancestors* (where
+CRAFT's ideas come from). The systems CRAFT sits *among* are block-volume replicators. They
+split into two camps by data-path topology, and CRAFT is **not** the first into the second
+camp, which is the honest framing:
+
+*A leader or ordered chain carries the write:*
 
 - **Ceph RBD** stripes an image into RADOS objects; CRUSH maps each to a placement group
   whose first OSD is the **primary**. Writes go client to primary to secondaries, then the
   primary acks; reads default to the primary. Consensus (the Paxos **monitors**) agrees the
-  cluster map and stays off the data path, which CRAFT shares, but the *data path itself*
-  runs through a per-object primary. Ceph is PacificA-shaped, not CORFU-shaped.
-- **DRBD** is the closest relative: networked **RAID1**, a primary mirroring each write to a
-  secondary, with an activity-log / dirty bitmap for resync. That dirty bitmap is the
-  one-dimensional ancestor of CRAFT's per-replica Missing map; CRAFT is the leaderless,
-  quorum, single-writer evolution, with the dirty state made **server-visible** so resync is
-  peer-to-peer instead of controller-driven.
-- **Array / controller-based replication** (SCSI arrays, and to a degree EBS-style
-  single-attach block) keeps the dirty bitmap opaque *inside* the controller, the property
-  CRAFT inverts.
+  cluster map off the data path, which CRAFT shares, but the *data path itself* runs through
+  a per-object primary. Ceph is PacificA-shaped, not CORFU-shaped.
+- **Amazon EBS** is the closest architectural sibling on the *config* axis: single-attach
+  block with the same consensus-off-the-data-path split (its **Physalia** Paxos store handles
+  reconfiguration), but the data path is **chain replication** (a write travels head to tail
+  down the replica chain), not a broadcast. See "Why broadcast-quorum, not chain replication".
+- **Array / controller-based replication** (SCSI arrays) keeps the dirty bitmap opaque
+  *inside* the controller, the property CRAFT inverts.
 
-**The novelty in one line:** almost every production block replicator (Ceph RBD, DRBD,
-array-based, EBS-style) keeps a **primary or controller in the data path**. CRAFT being
-**leaderless for a block device**, by cashing in single-attach, is the unusual part. CORFU
-proves leaderless direct-to-storage writes work; it just does it for a shared log, not a
-block volume.
+*The single writer broadcasts to all replicas (leaderless), CRAFT's own camp:*
+
+- **DRBD / RAID1** is the closest existing system, and it is **already leaderless**: a
+  single-writer *primary* (a diskless one, in DRBD9, is exactly CRAFT's remote client) ships
+  every write to *all* storage nodes with no forwarding or election among them, and DRBD9 even
+  adds **majority quorum** and distributes reads to one node. Its dirty bitmap is the
+  one-dimensional ancestor of CRAFT's per-replica Missing map. So CRAFT's contribution is
+  **not** "leaderless block replication" (DRBD ships it); it is three specific refinements on
+  that base:
+  1. **Per-write quorum-ack**, not sync-to-all: a write commits at a majority, so it never
+     waits for the *slowest up* replica (DRBD protocol C waits for every connected peer); the
+     laggard becomes `Missing` and resyncs.
+  2. **Staleness-routed reads from *partially*-synced replicas**: the client's horizon +
+     per-`(replica, LBA, dLSN)` Missing map let a read use a replica for the ranges it is
+     current on, where DRBD reads only from a fully-`UpToDate` node. The whole
+     horizon/overlay/eligibility apparatus is the price of that capability.
+  3. **Server-visible, consensus-serialized slot state**: `Missing`/`Empty`/`commit_lsn` are
+     first-class and resync is peer-to-peer from that state (DRBD's bitmap is writer-side and
+     writer-driven), with membership/fencing/watermarks carried by an embedded RAFT log rather
+     than an external cluster manager (Pacemaker/STONITH).
+
+**The honest one-liner:** leaderless single-writer block replication is **not new** (DRBD
+does it, CORFU does the direct-to-storage write for a shared log). CRAFT's bet is the
+*combination* specialized for single-attach block on a shared fabric: quorum-ack for latency,
+staleness-routed reads to use partially-synced replicas, and server-side resync from
+consensus-tracked slot state, all on a log-structured homestore substrate.
+
+**Why broadcast-quorum, not chain replication.** Chain replication (EBS) sends a write head
+to tail down the replica chain, one hop each, so the client uplink carries the write only
+once and replica-to-replica traffic stays in the storage tier. Its whole advantage is
+bandwidth **locality**, and it pays off only when that replica-to-replica traffic rides a
+separate or cheaper storage fabric (FC SAN, RDMA backend, a dedicated storage network).
+HomeBlocks has none: one generic Ethernet, shared top-of-rack switches for client-to-storage
+and storage-to-storage alike, symmetric PHYs (25 to 100 Gbps). On a shared fabric the
+aggregate is **topology-invariant**: a write of size W at RF=3 injects 3W into the same
+switches whether the client broadcasts it or the chain forwards it, so chain's locality
+advantage evaporates.
+
+What remains is *where the egress originates*, and on a shared fabric that favors broadcast.
+Chain shifts 2W of egress onto storage NICs (the head and middle nodes each receive and
+forward, 2x); broadcast keeps storage NICs at 1x (receive only) and concentrates 3x on the
+client. For single-attach that is the better allocation: client hosts are sparse (few
+volumes each), storage nodes are dense (many volumes each), so sparing the storage NICs from
+forwarding is the right trade. CRAFT's steady-state storage-to-storage traffic is near zero
+(that path is resync-only); chain is storage-to-storage on every write.
+
+With bandwidth neutralized, **latency decides, and broadcast wins**: one round-trip to
+quorum versus up to N serial hops to the chain tail. The residual cost is the client host's
+NIC egress (3x the aggregate write bandwidth under broadcast), a per-client provisioning
+ceiling of about NIC/3 (roughly 1 GB/s per client at 25 Gbps, 4 GB/s at 100 Gbps), not a
+fabric bottleneck; chain would only relocate those bytes onto the same shared storage NICs
+while adding hop latency. So CRAFT takes the latency win and accepts client-side egress
+concentration, which single-attach makes cheap. On a **dedicated** storage fabric this
+calculus flips and chain is the better choice: that is the deployment assumption to revisit
+if it ever changes.
 
 ---
 
@@ -961,11 +1014,14 @@ of each replica and resync fetches exactly those, so a partially-behind replica 
 every range it is clean on.
 
 **Crucially, unlike a RAID1 bitmap the dirty state is not opaque to the replicas.** A RAID1
-dirty-region log lives in the controller, so the mirror members are dumb and the controller
-must drive every resync. In CRAFT the same information is materialized in each replica's own
-slot state (Missing / Empty / the `commit_lsn` watermark), so replicas resync **from each
-other** via `SyncRSCommitLSN` + `FetchData` with no client in the loop. That moves resync
-traffic off the client and is why catch-up is **server-side, not client-driven**.
+dirty-region log lives in the **writer** (the md host, the DRBD primary) or an array
+controller, so the copies are dumb and that one writer drives every resync. In CRAFT the same
+information is materialized in each replica's own slot state (Missing / Empty / the
+`commit_lsn` watermark), so replicas resync **from each other** via `SyncRSCommitLSN` +
+`FetchData` with no client in the loop. That moves resync traffic off the client and is why
+catch-up is **server-side, not writer-driven**. (This, plus quorum-ack and staleness-routed
+reads, is what separates CRAFT from DRBD, which is otherwise the same leaderless single-writer
+broadcast; see [Background](#background-raft-paxos-pacifica-corfu-and-craft).)
 
 **The one place a contiguous watermark is right: the login dLSN `L`.** At/below `L`
 are prior-session writes whose LBAs the client cannot name, so it can't run the
@@ -998,6 +1054,12 @@ the leader-stand-in having pre-driven resync while detached.
   it; device power-safety guaranteed by deployment.
 - **dLSN** = deterministic merge key (highest-per-LBA wins everywhere); no
   overlapping-write serialization.
+- **Broadcast-quorum, not chain replication**: chain's only real edge is bandwidth
+  *locality* on a **dedicated** storage fabric; HomeBlocks runs one shared Ethernet (25 to
+  100 Gbps, same top-of-rack for client and storage), where aggregate bytes are
+  topology-invariant, so CRAFT takes the latency win (1 RTT vs N serial hops) and keeps
+  storage-node NICs forwarding-free. Revisit only if a dedicated storage fabric appears. See
+  [Background](#background-raft-paxos-pacifica-corfu-and-craft).
 - **Durability / ordering**: FUA write-through (acked = quorum-durable); FLUSH is an
   immediately-acked no-op (nothing is ever cache-dirty) and is **not** an ordering barrier
   (the block layer provides none since 2010); ordering is the guest's via wait-for-completion,
