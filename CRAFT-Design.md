@@ -73,7 +73,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 
 | State | Meaning |
 |---|---|
-| **Appended** | Data is in the journal and durable at quorum. Readable on an eligible replica: served from the journal-tail overlay until applied. |
+| **Appended** | A write present on a **quorum** (durable), not yet applied to the index. Readable on an eligible replica via the journal-tail overlay, but only up to a read's horizon `H`. (A replica may physically hold a *sub-quorum* write above `H` that it received but that has not reached quorum: held, never served, until `H` passes it or it is resolved away.) |
 | **Committed** | Applied to the LBA index, strictly in `dLSN` order at the contiguous commit frontier. An apply/reclaim state, not a readability gate. |
 | **Missing** | A write known to exist but not held here; must be fetched from a peer (or declared Empty). |
 | **Empty** | A slot proven never quorum-durable (a quorum of nodes positively known to lack it). Declared **only by the leader**; the verdict rides `SyncRSCommitLSN` (`empty_slots[]`) or the login. A permanent no-op hole that commit skips. A non-responding minority may still hold data there; the reconciliation rule (see Resync) discards it. |
@@ -106,7 +106,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 | **FetchData** | Non-RAFT peer pull of missing journal slots (the resync data path). |
 | **ETERM / ENOTLEADER** | Rejection codes: stale session term on IO; login sent to a follower. |
 | **overlay read** | A read served directly from an appended-but-not-yet-applied journal entry (the journal-tail overlay). No index write happens on the read path. (Formerly *CommitAndRead*, before apply became strictly in-order.) |
-| **journal-tail overlay** | Per-replica in-memory map (LBA → highest-`dLSN` unapplied entry) over `(commit_lsn, last_append]`; rebuilt from the journal on restart. What makes appended entries readable before apply. |
+| **journal-tail overlay** | Per-replica in-memory map (LBA → highest-`dLSN` unapplied entry) over `(commit_lsn, last_append]`; rebuilt from the journal on restart. What makes appended entries readable before apply. Reads consult it only up to the horizon `H`; entries above `H` (the not-yet-quorum tail) are held but never served. |
 | **all_committed_lsn** | The set-wide floor: min over voting members' reported `commit_lsn`. Computed by the client from `keep_alive`/`commit` responses (or by the stand-in leader from polls) and piggybacked back out so members reclaim journal opportunistically. |
 | **merge key** | The convergence rule: highest `dLSN` per LBA wins, on every replica. |
 
@@ -491,9 +491,14 @@ leader).
 lba, len, data)` to all replicas. Each validates `term`, appends the data to its
 journal at slot `lsn` (zero-copy, may arrive out of order), advances
 `last_append_lsn`, and acks, **per write**, since in-flight I/O is unordered.
-Durable at quorum-ack (*Appended*), and **readable at Appended** on an eligible
-replica: the entry is served from the **journal-tail overlay** until it is applied.
-No LBA-index update happens on the write itself.
+Durable at quorum-ack (*Appended*), and **readable once Appended** on an eligible
+replica: served from the **journal-tail overlay** until it is applied. A replica may
+*receive* a write before it is quorum-acked (the client broadcasts to all) and does
+journal it, but that **sub-quorum entry sits above the horizon `H`**, and a replica
+serves only versions ≤ `H` (see Read): it is held, never read, until the write becomes
+quorum-durable (`H` passes it) or is resolved away. That is exactly what makes eager
+broadcast safe: a lone replica holding a not-yet-quorum write cannot leak it. No
+LBA-index update happens on the write itself.
 
 **Commit (apply): strictly in dLSN order.** In-flight I/O has no block-level order,
 but replicas must converge, so they need *an* agreed order, and `dLSN` is that order
@@ -537,7 +542,7 @@ watermark guarantee (held in full by the login leader). Either way, a read never
 reflects a write that could vanish, and a servable replica always exists. The replica returns the latest version ≤ `H` for the
 range: if that write is not yet applied, it serves it **straight from the
 journal-tail overlay (an overlay read: it already holds the data, so no fetch, and
-no out-of-order index write)**; writes above `H` are ignored. A replica may serve `read([lba, lba+len), H)` iff:
+no out-of-order index write)**; **writes above `H` are ignored even if the replica holds them** (the sub-quorum tail, see below). A replica may serve `read([lba, lba+len), H)` iff:
 
 1. it is filled up to the **login dLSN `L`** (`Synced ≥ L`; `L` = the `dLSN` login
    returned = `rs_commit_lsn`). At/below `L` are prior-session writes whose LBAs the
@@ -551,6 +556,17 @@ serve it, **the read path never fetches from a peer**. Inline fetch is
 resync-only. Consequence: **login cannot complete until ≥1 member is filled to `L`**
 (the leader fetches itself whole during login), and that member is the **sole
 reader** until each peer independently reaches `Synced ≥ L`.
+
+**Two-sided read safety (why a sub-quorum write can't leak).** The eligibility rule
+above is the *client* side: never route a read to a replica missing a needed write ≤
+`H`. The *replica* side is the horizon clamp: it serves only the latest version **≤
+`H`**, so a not-yet-quorum write it happens to hold (an entry above `H`, e.g. a
+broadcast only it received) is **held but never returned**. Both guards are needed
+and both key off `H`. There is no race: `H` is fixed when the read is issued and is
+monotonic (the client advances it past a write only once that write is quorum-acked),
+so a read that reaches a replica while a higher write is still sub-quorum simply
+ignores it, and the next read carries a higher `H`. The replica never needs to know
+quorum status; `H` carries that knowledge for it.
 
 ```mermaid
 sequenceDiagram
@@ -570,11 +586,12 @@ sequenceDiagram
 
 ![CRAFT quorum-but-not-in-sync: LBA-overlap read routing](CRAFT-read-routing.svg)
 
-*Worked example: three replicas with independent apply frontiers (everything Appended
-is readable via the overlay); a read of LBA 13 that the client routes around S1's
-hole, served by S2 with no read-path fetch; and an in-flight write (106, Appended on
-S1 only) sitting above the horizon: `next_lsn` has moved on to 107, but `H` holds at
-105, so no read anywhere reflects 106 until it quorum-acks or resolves.*
+*Worked example: three replicas with independent apply frontiers (everything
+quorum-durable is readable via the overlay, up to `H`); a read of LBA 13 that the
+client routes around S1's hole, served by S2 with no read-path fetch; and a
+sub-quorum in-flight write (106, received by S1 only, above `H`): `next_lsn` has
+moved to 107, but `H` holds at 105, and a replica serves only ≤ `H`, so S1 holds 106
+without ever returning it until it quorum-acks or is resolved.*
 
 > **Two regions, split at the login dLSN `L`.** At/below `L` are prior-session
 > writes the client can't reason about per-LBA, so a member needs a full contiguous

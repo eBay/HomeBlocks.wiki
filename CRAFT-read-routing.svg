@@ -1,107 +1,109 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 664" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 680" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif">
 <defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 z" fill="#374151"/></marker><marker id="arrowG" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 z" fill="#15803d"/></marker><marker id="arrowR" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 z" fill="#b91c1c"/></marker></defs>
-<rect x="0" y="0" width="1000" height="664" rx="0" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="0" y="0" width="1000" height="680" rx="0" fill="#ffffff" stroke="none" stroke-width="1"/>
 <text x="20" y="30" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="18" font-weight="bold" fill="#1f2937" text-anchor="start">CRAFT quorum-but-not-in-sync: a client-routed read (LBA-overlap, no read-path fetch)</text>
-<rect x="20" y="39" width="14" height="14" rx="3" fill="#bfe3c8" stroke="#374151" stroke-width="1"/>
+<rect x="20" y="39" width="14" height="14" rx="3" fill="#bfe3c8" stroke="#374151" stroke-width="1.1"/>
 <text x="40" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">C = committed (readable)</text>
-<rect x="244.56" y="39" width="14" height="14" rx="3" fill="#ffe1a6" stroke="#374151" stroke-width="1"/>
-<text x="264.56" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">A = appended (readable via overlay)</text>
-<rect x="550.96" y="39" width="14" height="14" rx="3" fill="#f6b8b2" stroke="#374151" stroke-width="1"/>
-<text x="570.96" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">· = Missing hole</text>
-<rect x="716.0" y="39" width="14" height="14" rx="3" fill="#fcfcfd" stroke="#374151" stroke-width="1"/>
-<text x="736.0" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">in flight (not yet received)</text>
-<text x="20" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="start">LSN → LBA</text>
-<text x="185.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">100→10</text>
-<text x="255.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">101→11</text>
-<text x="325.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">102→12</text>
-<text x="395.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">103→13</text>
-<text x="465.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">104→14</text>
-<text x="535.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">105→15</text>
-<text x="605.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">106→16</text>
-<line x1="290" y1="94" x2="290" y2="216" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="220" y="72" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#9ca3af" text-anchor="middle" font-style="italic">committed base</text>
-<text x="465.0" y="72" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#9ca3af" text-anchor="middle" font-style="italic">recent (in-flight window)</text>
-<text x="20" y="119.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S1 journal</text>
-<rect x="152" y="98" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="185.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="222" y="98" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="255.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="292" y="98" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="325.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="362" y="98" width="66" height="34" rx="4" fill="#f6b8b2" stroke="#374151" stroke-width="1.3" stroke-dasharray="4,3"/>
-<text x="395.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7f1d1d" text-anchor="middle">·</text>
-<rect x="432" y="98" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="465.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="502" y="98" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="535.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="572" y="98" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="605.0" y="120.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<text x="654" y="119.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=102  append=106  miss {103→13}</text>
-<text x="20" y="163.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S2 journal</text>
-<rect x="152" y="142" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="185.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="222" y="142" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="255.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="292" y="142" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="325.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="362" y="142" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="395.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="432" y="142" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="465.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="502" y="142" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="535.0" y="164.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="572" y="142" width="66" height="34" rx="4" fill="#fcfcfd" stroke="#d1d5db" stroke-width="1.0" stroke-dasharray="3,3"/>
-<text x="654" y="163.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=101  append=105  miss { }</text>
-<text x="20" y="207.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S3 journal</text>
-<rect x="152" y="186" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="185.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="222" y="186" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="255.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="292" y="186" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="325.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="362" y="186" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
-<text x="395.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
-<rect x="432" y="186" width="66" height="34" rx="4" fill="#f6b8b2" stroke="#374151" stroke-width="1.3" stroke-dasharray="4,3"/>
-<text x="465.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7f1d1d" text-anchor="middle">·</text>
-<rect x="502" y="186" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
-<text x="535.0" y="208.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
-<rect x="572" y="186" width="66" height="34" rx="4" fill="#fcfcfd" stroke="#d1d5db" stroke-width="1.0" stroke-dasharray="3,3"/>
-<text x="654" y="207.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=103  append=105  miss {104→14}</text>
-<text x="20" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="start">copies @ LSN</text>
-<text x="185.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
-<text x="255.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
-<text x="325.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
-<text x="395.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">2</text>
-<text x="465.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">2</text>
-<text x="535.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
-<text x="605.0" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#b45309" text-anchor="middle">1</text>
-<text x="654" y="245" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#15803d" text-anchor="start">every LSN ≤ H on ≥ quorum(2)  →  DURABLE</text>
-<text x="20" y="266" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#6b7280" text-anchor="start" font-style="italic">Independent apply frontiers: the index applies strictly in LSN order, so entries above a hole (S1, S3) or an unapplied slot (S2) stay Appended. Appended = readable (overlay).</text>
-<text x="20" y="282" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#6b7280" text-anchor="start" font-style="italic">LSN 106: Appended on S1 only (sub-quorum), above H: no read reflects it until it quorum-acks (H advances) or resolves via the failed-write path.</text>
-<rect x="20" y="296" width="960" height="74" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
-<text x="34" y="318" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="14" font-weight="bold" fill="#1f2937" text-anchor="start">CLIENT (initiator)</text>
-<text x="34" y="340" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">next_lsn = 107        horizon H = 105  (contiguous quorum-acked prefix, so every LSN ≤ H is on ≥ 2 replicas)</text>
-<text x="34" y="360" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">per-replica Missing (LBA-aware):    S1 → {103→13}        S2 → { }        S3 → {104→14}        in flight: 106→16 (S1 acked only)</text>
-<text x="20" y="390" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="14" font-weight="bold" fill="#1f2937" text-anchor="start">The read:  read(LBA 13, H=105)</text>
-<rect x="55" y="404" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
-<text x="150" y="421" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">CLIENT</text>
-<line x1="150" y1="430" x2="150" y2="546" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
-<rect x="375" y="404" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
-<text x="470" y="421" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">S1 (has hole @13)</text>
-<line x1="470" y1="430" x2="470" y2="546" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
-<rect x="705" y="404" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
-<text x="800" y="421" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">S2 (has 13)</text>
-<line x1="800" y1="430" x2="800" y2="546" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
-<line x1="150" y1="456" x2="460" y2="456" stroke="#b91c1c" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrowR)"/>
-<text x="310.0" y="449" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#b91c1c" text-anchor="middle">check S1: Missing 103→13 overlaps LBA 13</text>
-<text x="484" y="460" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#b91c1c" text-anchor="start">✗ skip (ineligible)</text>
-<line x1="150" y1="496" x2="790" y2="496" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrowG)"/>
-<text x="475.0" y="489" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#15803d" text-anchor="middle">read(LBA 13, H=105):  S2 holds 13, no overlapping Missing ≤ H</text>
-<rect x="650" y="516" width="300" height="24" rx="5" fill="#f0fdf4" stroke="#15803d" stroke-width="1"/>
-<text x="800" y="532" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="normal" fill="#14532d" text-anchor="middle">serve LBA 13 from index (overlay read if only Appended)</text>
-<line x1="800" y1="554" x2="160" y2="554" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrowG)"/>
-<text x="475.0" y="547" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#15803d" text-anchor="middle">data</text>
-<text x="20" y="564" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">Readability = no Missing slot ≤ H that OVERLAPS the read's LBA (not “no holes”): a hole on an unrelated LBA does not block the read.</text>
-<text x="20" y="583" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">The client routes around holes, so the READ PATH NEVER FETCHES. Peer fetch is resync-only.</text>
-<text x="20" y="602" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11.5" font-weight="normal" fill="#4b5563" text-anchor="start" font-style="italic">Precondition (satisfied by all three replicas here): a replica must also be filled to the login watermark L (Synced ≥ L) before it serves any read.</text>
+<rect x="238.56" y="39" width="14" height="14" rx="3" fill="#ffe1a6" stroke="#374151" stroke-width="1.1"/>
+<text x="258.56" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">A = appended: quorum-durable, ≤ H (overlay-readable)</text>
+<rect x="665.44" y="39" width="14" height="14" rx="3" fill="#f6b8b2" stroke="#374151" stroke-width="1.1"/>
+<text x="685.44" y="50" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">· = Missing hole</text>
+<rect x="20" y="57" width="14" height="14" rx="3" fill="#ffffff" stroke="#c08a2e" stroke-width="1.1" stroke-dasharray="3,2"/>
+<text x="40" y="68" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">A (dashed) = received but sub-quorum, > H: held, NOT readable</text>
+<rect x="513.8399999999999" y="57" width="14" height="14" rx="3" fill="#fcfcfd" stroke="#d1d5db" stroke-width="1.1" stroke-dasharray="3,3"/>
+<text x="533.8399999999999" y="68" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">▫ = in flight, not yet received</text>
+<text x="20" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="start">LSN → LBA</text>
+<text x="185.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">100→10</text>
+<text x="255.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">101→11</text>
+<text x="325.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">102→12</text>
+<text x="395.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">103→13</text>
+<text x="465.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">104→14</text>
+<text x="535.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">105→15</text>
+<text x="605.0" y="104" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="middle">106→16</text>
+<line x1="290" y1="110" x2="290" y2="232" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="220" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#9ca3af" text-anchor="middle" font-style="italic">committed base</text>
+<text x="465.0" y="88" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#9ca3af" text-anchor="middle" font-style="italic">recent (in-flight window)</text>
+<text x="20" y="135.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S1 journal</text>
+<rect x="152" y="114" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="185.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="222" y="114" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="255.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="292" y="114" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="325.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="362" y="114" width="66" height="34" rx="4" fill="#f6b8b2" stroke="#374151" stroke-width="1.3" stroke-dasharray="4,3"/>
+<text x="395.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7f1d1d" text-anchor="middle">·</text>
+<rect x="432" y="114" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="465.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="502" y="114" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="535.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="572" y="114" width="66" height="34" rx="4" fill="#ffffff" stroke="#c08a2e" stroke-width="1.4" stroke-dasharray="3,2"/>
+<text x="605.0" y="136.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<text x="654" y="135.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=102  append=106  miss {103→13}</text>
+<text x="20" y="179.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S2 journal</text>
+<rect x="152" y="158" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="185.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="222" y="158" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="255.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="292" y="158" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="325.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="362" y="158" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="395.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="432" y="158" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="465.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="502" y="158" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="535.0" y="180.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="572" y="158" width="66" height="34" rx="4" fill="#fcfcfd" stroke="#d1d5db" stroke-width="1.0" stroke-dasharray="3,3"/>
+<text x="654" y="179.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=101  append=105  miss { }</text>
+<text x="20" y="223.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#1f2937" text-anchor="start">S3 journal</text>
+<rect x="152" y="202" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="185.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="222" y="202" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="255.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="292" y="202" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="325.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="362" y="202" width="66" height="34" rx="4" fill="#bfe3c8" stroke="#374151" stroke-width="1.3"/>
+<text x="395.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#14532d" text-anchor="middle">C</text>
+<rect x="432" y="202" width="66" height="34" rx="4" fill="#f6b8b2" stroke="#374151" stroke-width="1.3" stroke-dasharray="4,3"/>
+<text x="465.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7f1d1d" text-anchor="middle">·</text>
+<rect x="502" y="202" width="66" height="34" rx="4" fill="#ffe1a6" stroke="#374151" stroke-width="1.3"/>
+<text x="535.0" y="224.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="16" font-weight="bold" fill="#7a4f00" text-anchor="middle">A</text>
+<rect x="572" y="202" width="66" height="34" rx="4" fill="#fcfcfd" stroke="#d1d5db" stroke-width="1.0" stroke-dasharray="3,3"/>
+<text x="654" y="223.0" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">Synced=103  append=105  miss {104→14}</text>
+<text x="20" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#4b5563" text-anchor="start">copies @ LSN</text>
+<text x="185.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
+<text x="255.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
+<text x="325.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
+<text x="395.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">2</text>
+<text x="465.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">2</text>
+<text x="535.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#15803d" text-anchor="middle">3</text>
+<text x="605.0" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="13" font-weight="bold" fill="#b45309" text-anchor="middle">1</text>
+<text x="654" y="261" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#15803d" text-anchor="start">every LSN ≤ H on ≥ quorum(2)  →  DURABLE</text>
+<text x="20" y="282" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#6b7280" text-anchor="start" font-style="italic">Independent apply frontiers: the index applies strictly in LSN order, so entries above a hole (S1, S3) or an unapplied slot (S2) stay Appended. Appended = readable (overlay).</text>
+<text x="20" y="298" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#6b7280" text-anchor="start" font-style="italic">LSN 106: on S1 only (sub-quorum, > H). S1 holds it but serves only ≤ H, so 106 is never read until it quorum-acks (H advances) or is dropped.</text>
+<rect x="20" y="312" width="960" height="74" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+<text x="34" y="334" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="14" font-weight="bold" fill="#1f2937" text-anchor="start">CLIENT (initiator)</text>
+<text x="34" y="356" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">next_lsn = 107        horizon H = 105  (contiguous quorum-acked prefix, so every LSN ≤ H is on ≥ 2 replicas)</text>
+<text x="34" y="376" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="normal" fill="#4b5563" text-anchor="start">per-replica Missing (LBA-aware):    S1 → {103→13}        S2 → { }        S3 → {104→14}        in flight: 106→16 (S1 acked only)</text>
+<text x="20" y="406" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="14" font-weight="bold" fill="#1f2937" text-anchor="start">The read:  read(LBA 13, H=105)</text>
+<rect x="55" y="420" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
+<text x="150" y="437" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">CLIENT</text>
+<line x1="150" y1="446" x2="150" y2="562" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
+<rect x="375" y="420" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
+<text x="470" y="437" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">S1 (has hole @13)</text>
+<line x1="470" y1="446" x2="470" y2="562" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
+<rect x="705" y="420" width="190" height="26" rx="6" fill="#eef2ff" stroke="#94a3b8" stroke-width="1"/>
+<text x="800" y="437" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="middle">S2 (has 13)</text>
+<line x1="800" y1="446" x2="800" y2="562" stroke="#c7cdd6" stroke-width="1" stroke-dasharray="3,4"/>
+<line x1="150" y1="472" x2="460" y2="472" stroke="#b91c1c" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrowR)"/>
+<text x="310.0" y="465" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#b91c1c" text-anchor="middle">check S1: Missing 103→13 overlaps LBA 13</text>
+<text x="484" y="476" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#b91c1c" text-anchor="start">✗ skip (ineligible)</text>
+<line x1="150" y1="512" x2="790" y2="512" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrowG)"/>
+<text x="475.0" y="505" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11" font-weight="normal" fill="#15803d" text-anchor="middle">read(LBA 13, H=105):  S2 holds 13, no overlapping Missing ≤ H</text>
+<rect x="650" y="532" width="300" height="24" rx="5" fill="#f0fdf4" stroke="#15803d" stroke-width="1"/>
+<text x="800" y="548" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="10.5" font-weight="normal" fill="#14532d" text-anchor="middle">serve LBA 13 from index (overlay read if only Appended)</text>
+<line x1="800" y1="570" x2="160" y2="570" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrowG)"/>
+<text x="475.0" y="563" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#15803d" text-anchor="middle">data</text>
+<text x="20" y="580" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">Read safety is two-sided. CLIENT routes only to a replica with no Missing slot ≤ H overlapping the LBA (unrelated holes never block a read).</text>
+<text x="20" y="599" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="12" font-weight="bold" fill="#1f2937" text-anchor="start">REPLICA serves only versions ≤ H, so a sub-quorum write it holds (106 on S1) is never returned. Reads never fetch; peer fetch is resync-only.</text>
+<text x="20" y="618" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="11.5" font-weight="normal" fill="#4b5563" text-anchor="start" font-style="italic">Precondition (satisfied by all three replicas here): a replica must also be filled to the login watermark L (Synced ≥ L) before it serves any read.</text>
 </svg>
