@@ -388,9 +388,20 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 
 ## Durability model: FUA write-through
 
-All homeblocks I/O is **FUA**. There is no FLUSH operation and no writeback cache
-to flush or barrier. Every write must be durable-on-ack (write-through); otherwise
-a simultaneous restart of **all** replicas could lose acknowledged writes.
+All homeblocks I/O is **FUA** (write-through): every write is durable the moment it is
+acked. A guest **FLUSH is accepted and acked immediately as a satisfied no-op**: under
+FUA-always nothing is ever cache-dirty, so there is nothing to flush (a filesystem journal
+commit that issues `PREFLUSH` still gets success, correctly, because everything it would
+flush is already durable). FLUSH is also **not an ordering barrier**, and never was: since
+Linux removed hardware I/O barriers (2.6.37, 2010) the block layer provides **no reorder
+fence at all**. Ordering is the guest's, enforced by waiting for a write's completion before
+issuing the next, and CRAFT honors exactly that, because a completion (ack) means
+**quorum-durable**: the earlier write is durable before the next is even submitted. So *no
+ordering among in-flight I/O, acked = durable* is not a weakening, it is the literal block
+contract. (The only media-level guarantee beyond durability is single-write atomicity via
+`RWF_ATOMIC` / atomic write units, which is nascent and which CRAFT does not yet expose.)
+Durability must be write-through; otherwise a simultaneous restart of **all** replicas could
+lose acknowledged writes.
 
 This maps directly onto homestore's logstore, which is **already write-through**
 (verified against homestore `dev/v8.x`):
@@ -987,6 +998,10 @@ the leader-stand-in having pre-driven resync while detached.
   it; device power-safety guaranteed by deployment.
 - **dLSN** = deterministic merge key (highest-per-LBA wins everywhere); no
   overlapping-write serialization.
+- **Durability / ordering**: FUA write-through (acked = quorum-durable); FLUSH is an
+  immediately-acked no-op (nothing is ever cache-dirty) and is **not** an ordering barrier
+  (the block layer provides none since 2010); ordering is the guest's via wait-for-completion,
+  which CRAFT honors because ack = durable.
 - **Scope** = CRAFT replicates a single **partition**. A volume comprises one or more
   partitions; `dLSN` is per-partition (dense) and does all the CRAFT work (merge key,
   watermarks, Missing/Empty, recovery).
