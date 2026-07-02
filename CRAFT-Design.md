@@ -320,7 +320,10 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 > reference, `{term, lsn, lba, len, blkid}`. This is homestore's own replication
 > pattern (`HS_DATA_LINKED`: `solo_repl_dev.cpp` allocates in `rreq->init`, writes
 > via `data_service().async_write`, then journals a `repl_journal_entry` followed by
-> the `multi_blk_id`); tiny writes may inline (`HS_DATA_INLINED`). The ack fires on
+> the `multi_blk_id`; `create_journal_entry`'s size formula is header + key +
+> serialized blkids, with no payload term, so the payload never enters the journal
+> buffer). `HS_DATA_INLINED` exists only for header-only entries, not small-payload
+> inlining. The ack fires on
 > journal-append completion, which starts only after the data write completes, so an
 > acked write has both payload and reference on media; a crash between the two
 > leaves only uncommitted blks, which homestore recovery reclaims. Apply is a
@@ -567,9 +570,11 @@ sequenceDiagram
 
 ![CRAFT quorum-but-not-in-sync: LBA-overlap read routing](CRAFT-read-routing.svg)
 
-*Worked example: three replicas, quorum-durable but each committed to a different
-extent (independent commit); a read of LBA 13 that the client routes around S1's
-hole, served by S2 with no read-path fetch.*
+*Worked example: three replicas with independent apply frontiers (everything Appended
+is readable via the overlay); a read of LBA 13 that the client routes around S1's
+hole, served by S2 with no read-path fetch; and an in-flight write (106, Appended on
+S1 only) sitting above the horizon: `next_lsn` has moved on to 107, but `H` holds at
+105, so no read anywhere reflects 106 until it quorum-acks or resolves.*
 
 > **Two regions, split at the login dLSN `L`.** At/below `L` are prior-session
 > writes the client can't reason about per-LBA, so a member needs a full contiguous
