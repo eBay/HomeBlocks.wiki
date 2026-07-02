@@ -312,7 +312,22 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 > mode** (not the append-only mode RAFT uses): `dLSN` maps 1:1 to logstore `seq_num`
 > via `write_async(seq_num)` (out-of-order, no gap buffer), `read_sync(seq_num)` for
 > random slot reads, `fill_gap(seq_num)` to mark an **`Empty`** slot (so the
-> contiguous watermark advances past it), and `truncate(seq_num)` at login. The
+> contiguous watermark advances past it), and `truncate(seq_num)` at login.
+>
+> **Write-once, by reference (verified against homestore).** A CRAFT write does not
+> put the payload in the journal: blocks are allocated up front, the payload is
+> written **once** via the data service, and the journal slot records only the
+> reference, `{term, lsn, lba, len, blkid}`. This is homestore's own replication
+> pattern (`HS_DATA_LINKED`: `solo_repl_dev.cpp` allocates in `rreq->init`, writes
+> via `data_service().async_write`, then journals a `repl_journal_entry` followed by
+> the `multi_blk_id`); tiny writes may inline (`HS_DATA_INLINED`). The ack fires on
+> journal-append completion, which starts only after the data write completes, so an
+> acked write has both payload and reference on media; a crash between the two
+> leaves only uncommitted blks, which homestore recovery reclaims. Apply is a
+> metadata-only index insert (plus reclaim of superseded blocks); `FetchData` serves
+> by reading the referenced blocks; truncation and `Empty` discard free them. The
+> payload is written exactly once: the log-then-state-machine double write never
+> happens. The
 > journal is bounded: the logstore reclaims below a checkpointed point, with CRAFT's
 > floor = `min(checkpointed commit_lsn, all_committed_lsn)`. The first bound is
 > local crash-safety (the journal backs the overlay and index replay, so never
