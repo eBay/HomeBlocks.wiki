@@ -205,7 +205,33 @@ a single writer (see [The contract CRAFT owes](#the-contract-craft-owes-block-de
 
 *The lineage in one picture: consensus (blue) stays off the data path in all three, the
 data path (orange) gets more direct, and the sequencer (yellow) moves from an external
-service in CORFU into the single client itself in CRAFT.*
+service in CORFU into the single client itself in CRAFT. The bottom band places CRAFT
+among the block replicators it displaces: all of them keep a primary or controller in the
+data path; CRAFT alone is leaderless.*
+
+**Adjacent systems: what CRAFT displaces.** The four above are conceptual *ancestors*
+(where CRAFT's ideas come from). The systems CRAFT actually *replaces* are block-volume
+replicators, and they cluster on the primary-copy side, none of them leaderless:
+
+- **Ceph RBD** stripes an image into RADOS objects; CRUSH maps each to a placement group
+  whose first OSD is the **primary**. Writes go client to primary to secondaries, then the
+  primary acks; reads default to the primary. Consensus (the Paxos **monitors**) agrees the
+  cluster map and stays off the data path, which CRAFT shares, but the *data path itself*
+  runs through a per-object primary. Ceph is PacificA-shaped, not CORFU-shaped.
+- **DRBD** is the closest relative: networked **RAID1**, a primary mirroring each write to a
+  secondary, with an activity-log / dirty bitmap for resync. That dirty bitmap is the
+  one-dimensional ancestor of CRAFT's per-replica Missing map; CRAFT is the leaderless,
+  quorum, single-writer evolution, with the dirty state made **server-visible** so resync is
+  peer-to-peer instead of controller-driven.
+- **Array / controller-based replication** (SCSI arrays, and to a degree EBS-style
+  single-attach block) keeps the dirty bitmap opaque *inside* the controller, the property
+  CRAFT inverts.
+
+**The novelty in one line:** almost every production block replicator (Ceph RBD, DRBD,
+array-based, EBS-style) keeps a **primary or controller in the data path**. CRAFT being
+**leaderless for a block device**, by cashing in single-attach, is the unusual part. CORFU
+proves leaderless direct-to-storage writes work; it just does it for a shared log, not a
+block volume.
 
 ---
 
