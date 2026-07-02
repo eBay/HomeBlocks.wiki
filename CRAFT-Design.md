@@ -41,11 +41,15 @@ path**:
   changes. **Write data never enters the RAFT log**, only LSN watermarks and
   session tokens do.
 
-A second structural choice runs through everything: **durability and readability
-are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
-(applied to the LBA index, readable). The client drives commit lazily, via
-`commit`, `keep_alive`, or piggybacked on the next write/read. Commit advances
-**eagerly and independently per replica**; it is not a synchronous quorum step.
+A second structural choice runs through everything: **durability, readability, and
+index apply are decoupled.** *Appended* (quorum journaled the data, durable) is what
+makes a write readable: an eligible replica serves appended entries directly, from
+the LBA index if applied, or from the **journal-tail overlay** if not. *Committed*
+(applied to the LBA index) happens strictly **in dLSN order** at the contiguous
+commit frontier, so every replica walks the same apply sequence and reaches the same
+stable state with no per-entry version checks. The client drives the frontier
+lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advances
+**eagerly and independently per replica**, never as a synchronous quorum step.
 
 ---
 
@@ -69,8 +73,8 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 
 | State | Meaning |
 |---|---|
-| **Appended** | Data is in the journal and durable at quorum, but not yet readable. |
-| **Committed** | Applied to the LBA index; readable. |
+| **Appended** | Data is in the journal and durable at quorum. Readable on an eligible replica: served from the journal-tail overlay until applied. |
+| **Committed** | Applied to the LBA index, strictly in `dLSN` order at the contiguous commit frontier. An apply/reclaim state, not a readability gate. |
 | **Missing** | A write known to exist but not held here; must be fetched from a peer (or declared Empty). |
 | **Empty** | A slot proven never quorum-durable (a quorum of nodes is positively known to lack it); a permanent no-op hole that commit skips. A non-responding minority may still hold data there; the reconciliation rule (see Resync) discards it. |
 
@@ -98,10 +102,12 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | **lease** | Locally-evaluated client liveness (the watchdog); acted on only once `InternalLogout` commits. |
 | **watchdog** | Per-replica client-liveness timer, reset by writes / `keep_alive`; expiry triggers `GetRSCommitLSN` + `SyncRSCommitLSN`, and past the lease, the logout path. |
 | **GetRSCommitLSN** | Non-RAFT peer query of a replica's `{commit_lsn, last_append_lsn}`. Carries the `is_login` quiesce flag. Code: `get_rs_commit_lsn` / `get_lsns`. |
-| **keep_alive** | Client RPC: commit + watchdog reset. Its response carries `{commit_lsn, last_append_lsn}`, feeding the client's Missing map and the reconfig promotion gate. |
+| **keep_alive** | Client RPC: commit + watchdog reset. Its response carries `{commit_lsn, last_append_lsn}`, feeding the client's Missing map and the reconfig promotion gate; its request carries `all_committed_lsn` so members can reclaim journal opportunistically. |
 | **FetchData** | Non-RAFT peer pull of missing journal slots (the resync data path). |
 | **ETERM / ENOTLEADER** | Rejection codes: stale session term on IO; login sent to a follower. |
-| **CommitAndRead** | A read that commits (materializes) the touched appended entry into the index, then serves. |
+| **overlay read** | A read served directly from an appended-but-not-yet-applied journal entry (the journal-tail overlay). No index write happens on the read path. (Formerly *CommitAndRead*, before apply became strictly in-order.) |
+| **journal-tail overlay** | Per-replica in-memory map (LBA → highest-`dLSN` unapplied entry) over `(commit_lsn, last_append]`; rebuilt from the journal on restart. What makes appended entries readable before apply. |
+| **all_committed_lsn** | The set-wide floor: min over voting members' reported `commit_lsn`. Computed by the client from `keep_alive`/`commit` responses (or by the stand-in leader from polls) and piggybacked back out so members reclaim journal opportunistically. |
 | **merge key** | The convergence rule: highest `dLSN` per LBA wins, on every replica. |
 
 **Components & systems**
@@ -279,7 +285,7 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
     -> CraftReplDev         (one per partition; multi-member RAFT group)
        - write / read / commit / keep_alive / login / ...  (CRAFT API)
        - CraftJournalBackend  -> homestore logstore journal (write-through / FUA)
-       - LBA index + blkdata for reads (CommitAndRead materializes on demand)
+       - LBA index + blkdata for reads (journal-tail overlay serves unapplied entries)
        - CraftRaftListener: RAFT only for SyncRSCommitLSN + InternalLogin/Logout
          (+ snapshot / replace_member callbacks for reconfiguration)
     -> homestore (RaftReplDev for consensus only; journal / index / blkdata / CP / snapshot)
@@ -308,10 +314,21 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 > random slot reads, `fill_gap(seq_num)` to mark an **`Empty`** slot (so the
 > contiguous watermark advances past it), and `truncate(seq_num)` at login. The
 > journal is bounded: the logstore reclaims below a checkpointed point, with CRAFT's
-> floor = `min(checkpointed commit_lsn, last_append - retention_window)` (never
-> reclaim above the checkpointed commit, and always keep a retention window of
-> recent slots for FetchData); a peer that has fallen past the window is caught up
-> via the snapshot path, not FetchData.
+> floor = `min(checkpointed commit_lsn, all_committed_lsn)`. The first bound is
+> local crash-safety (the journal backs the overlay and index replay, so never
+> reclaim above the checkpointed apply frontier). The second is the peers'
+> FetchData needs, advanced two ways: **exactly** at a login (Phase 2 converges the
+> whole set to `rs_commit_lsn`), and **opportunistically** between logins via
+> piggyback: the client sees every member's `commit_lsn` in each
+> `keep_alive`/`commit` response, computes the set-wide min (`all_committed_lsn`,
+> voting members only), and carries it on its next `keep_alive`/write; each member
+> may then truncate below it (a member never re-fetches below its own reported
+> `commit_lsn`, which is monotonic, so a stale min is merely conservative). A
+> **silent member freezes the min** until the retention window relegates it to the
+> snapshot path (baseline resync), which is what lets the journal stay bounded
+> without keeping entries or membership static forever. Learners are excluded from
+> the min (the snapshot path covers them); when detached, the stand-in leader
+> computes and distributes the same value via its polls.
 
 ---
 
@@ -440,31 +457,42 @@ leader).
 lba, len, data)` to all replicas. Each validates `term`, appends the data to its
 journal at slot `lsn` (zero-copy, may arrive out of order), advances
 `last_append_lsn`, and acks, **per write**, since in-flight I/O is unordered.
-Durable at quorum-ack (*Appended*), but durable ≠ readable: a write becomes readable
-only once it is *committed* (materialized into the LBA index), which the client
-drives, or which a read of that entry triggers on demand (**CommitAndRead**, see
-Read). No LBA-index update happens on the write itself.
+Durable at quorum-ack (*Appended*), and **readable at Appended** on an eligible
+replica: the entry is served from the **journal-tail overlay** until it is applied.
+No LBA-index update happens on the write itself.
 
-**Commit.** Commit makes a durable write *readable* by materializing it into the LBA
-index; the client drives it (lazily, via `commit` / `keep_alive` / piggyback), and a
-read can trigger it on demand (CommitAndRead). Because in-flight I/O is unordered,
-**readability is per-write, not a contiguous prefix**: a higher LSN can be readable
-while a lower one is still a hole, with overlaps resolved by the merge key (highest
-LSN per LBA wins).
+**Commit (apply): strictly in dLSN order.** In-flight I/O has no block-level order,
+but replicas must converge, so they need *an* agreed order, and `dLSN` is that order
+(client-assigned, total). CRAFT enforces it **by apply order, not by version
+checks**: the index applies entries only at the contiguous commit frontier
+(`commit_lsn`), in `dLSN` order, skipping `Empty`. Blind overwrite is then correct by
+construction, every replica reaches the same stable state, the index at any CP is an
+**exact prefix** of the write history (clean snapshots), and crash recovery is
+deterministic (prefix, then in-order replay, then overlay). The rejected alternative,
+out-of-order apply, would need a `dLSN` version in every index entry
+(overwrite-iff-higher) plus partial-overlap splits and stale-block accounting.
+Superseded blocks are reclaimed at apply time. The client drives the frontier
+(lazily, via `commit` / `keep_alive` / piggyback); **readability is per-write and
+does not wait for it**: a higher LSN is readable (overlay) while a lower one is
+still a hole, with overlaps resolved by the merge key (highest LSN per LBA wins,
+enforced by the apply order and, above the frontier, by the overlay tracking the
+highest `dLSN` per LBA).
 
-The per-partition scalar **`commit_lsn` (≡ `Synced`)** is the *contiguous* committed
+The per-partition scalar **`commit_lsn` (≡ `Synced`)** is the *contiguous* applied
 prefix, the highest LSN with no unresolved hole below it (Empty slots are skipped).
 It is the fill watermark used by resync and reconfiguration, and the read gate in the
-≤ `L` region (below); individual writes *above* it are made readable per-LBA on
-demand, which is why readability is not tied to it.
+≤ `L` region (below); individual writes *above* it are readable from the overlay,
+which is why readability is not tied to it.
 
 **`commit()` is best-effort per replica:** it advances `commit_lsn` to just below the
-first Missing hole (applying present entries, skipping `Empty`) and returns the
-achieved watermark; a stall at a hole is **not** an error (resync fills it).
-**Recovery:** the journal is FUA-durable, so a CommitAndRead'd entry survives a crash
-even if a CP had not yet flushed the index. On restart the replica rebuilds its
-appended-above-`commit_lsn` set from the journal and reads re-CommitAndRead, so no
-readable slot (≤ `H`, hence covered by the horizon guarantee) is ever lost.
+first Missing hole (applying present entries in order, skipping `Empty`) and returns
+the achieved watermark; a stall at a hole is **not** an error (resync fills it), and
+it pauses only apply + block reclaim above the hole, never reads.
+**Recovery:** the journal is FUA-durable and is only reclaimed below the
+checkpointed frontier, so on restart the replica rebuilds the overlay (its
+appended-above-`commit_lsn` set) from the journal; every appended entry is again
+readable, so no readable slot (≤ `H`, hence covered by the horizon guarantee) is
+ever lost.
 
 **Read: the readLSN protection.** Reads are unicast to **one** replica, and the
 **client** decides where it is safe to read: it knows the LBA range of every write
@@ -473,9 +501,9 @@ readable slot (≤ `H`, hence covered by the horizon guarantee) is ever lost.
 (acked, not merely submitted), and everything ≤ `L` is covered by the login
 watermark guarantee (held in full by the login leader). Either way, a read never
 reflects a write that could vanish, and a servable replica always exists. The replica returns the latest version ≤ `H` for the
-range: if that write is present but not yet committed, it **commits it first
-(CommitAndRead, it already holds the data, so no fetch)** and serves from the index;
-writes above `H` are ignored. A replica may serve `read([lba, lba+len), H)` iff:
+range: if that write is not yet applied, it serves it **straight from the
+journal-tail overlay (an overlay read: it already holds the data, so no fetch, and
+no out-of-order index write)**; writes above `H` are ignored. A replica may serve `read([lba, lba+len), H)` iff:
 
 1. it is filled up to the **login dLSN `L`** (`Synced ≥ L`; `L` = the `dLSN` login
    returned = `rs_commit_lsn`). At/below `L` are prior-session writes whose LBAs the
@@ -501,7 +529,7 @@ sequenceDiagram
     Note over C,R1: R1 has a Missing slot <= H overlapping [lba, lba+len) -> INELIGIBLE, skip
     Note over C,R2: R2 filled to L (Synced >= L) and no overlapping Missing <= H -> eligible
     C->>R2: read(term, H, lba, len)
-    Note over R2: CommitAndRead the latest <= H if not yet committed<br/>(it has the data, no fetch), then serve from index. ignore anything above H
+    Note over R2: serve latest <= H from the index, or from the<br/>journal-tail overlay if not yet applied (no fetch). ignore anything above H
     R2-->>C: data
     Note over C,R2: Client routes only to a servable replica, so the READ PATH NEVER FETCHES.<br/>Peer fetch is resync-only.
 ```
@@ -522,7 +550,10 @@ The client's job: keep an accurate LBA-aware Missing map per replica. It removes
 entries on write-ACKs, and learns resync-fills from **`{commit_lsn, last_append_lsn}`
 carried in each `keep_alive` / `get_lsns` response** (pruning any Missing slot ≤ that
 replica's `commit_lsn`); staying **conservatively stale** when unsure (treat a slot as
-Missing, route elsewhere) is safe, at the cost of under-using a replica. After login
+Missing, route elsewhere) is safe, at the cost of under-using a replica. From the same
+reports it computes **`all_committed_lsn`** (the set-wide min) and piggybacks it on its
+next `keep_alive`/write, letting members reclaim journal opportunistically (see the
+journal-backing note). After login
 the client initializes the horizon **`H := L`**: every slot ≤ `L` is held by the
 fully-filled login leader, and the `Synced ≥ L` gate routes reads at that horizon
 only to filled members, so reads are safe there while Phase-2 resync restores full
@@ -833,6 +864,14 @@ the leader-stand-in having pre-driven resync while detached.
   Losing tail data requires a dual failure, outside the `f = 1` contract; a fence
   would pause the data plane during a planned change and cannot close the
   equivalent unplanned-death window.
+- **Index apply is strictly in `dLSN` order** at the contiguous commit frontier
+  (skipping `Empty`); readability attaches to *Appended* via the journal-tail
+  overlay. No per-entry index versions, exact-prefix snapshots, deterministic
+  recovery; a Missing hole pauses apply + block reclaim above it, never reads.
+- **Journal reclaim** floor = `min(checkpointed apply frontier, all_committed_lsn)`,
+  with `all_committed_lsn` computed by the client and piggybacked on
+  `keep_alive`/writes (exact convergence at login); a silent member freezes it
+  until the retention window relegates that member to baseline resync.
 - **Session fencing**: a login-scoped **quiesce barrier** (an `is_login`
   poll flag) fences the prior writer at the login poll, turning a would-be silent
   ack-then-truncate into an explicit reject; the attach layer is *also* expected to
@@ -862,7 +901,7 @@ Full per-story acceptance criteria live in the repo at
 |---|---|---|
 | **S1** | `CraftReplDev` foundation: class, per-partition state, journal backend, multi-member RAFT group, listener skeleton *(landed)* | none |
 | **S2** | Write path (`write`: term check, journal append, `last_append` update, out-of-order tolerant, zero-copy) | S1 |
-| **S3** | Commit + Read path (`commit`/`keep_alive` materialize to index; `read` carries horizon `H`, client-routed by LBA-overlap, served **CommitAndRead** from the index, **no read-path fetch**; watchdog) | S2 |
+| **S3** | Commit + Read path (`commit`/`keep_alive` advance the in-order apply frontier + reclaim; `read` carries horizon `H`, client-routed by LBA-overlap, served from the index or the **journal-tail overlay**, **no read-path fetch, no index write on reads**; watchdog) | S2 |
 | **S4** | Truncate (drop journal entries above an LSN; clear Missing above it) | S1 |
 | **S5** | RAFT entries: `SyncRSCommitLSN` + `InternalLogin` apply; periodic checkpoint | S1, S6 |
 | **S6** | Peer data exchange: `get_lsns`/`get_rs_commit_lsn`, `fetch_data` | S1 |
