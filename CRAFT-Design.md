@@ -9,7 +9,7 @@
 
 - [What CRAFT is](#what-craft-is)
 - [Glossary](#glossary)
-- [Background: Raft, Paxos, PacificA, CORFU](#background-raft-paxos-pacifica-corfu-and-craft)
+- [Background: Raft, Paxos, PacificA, CORFU, and CRAFT](#background-raft-paxos-pacifica-corfu-and-craft)
 - [The contract CRAFT owes](#the-contract-craft-owes-block-device-semantics)
 - [Why (motivation)](#why-motivation)
 - [Where CRAFT plugs into HomeBlocks](#where-craft-plugs-into-homeblocks)
@@ -35,10 +35,11 @@ path**:
   each write a monotonic LSN and broadcasts it directly to *all* replicas in
   parallel. A write is durable once a quorum acks the journal append. The RAFT
   leader plays no role here.
-- **Consensus path (cold, RAFT).** RAFT is used for only three things: leader
-  election, establishing the single-writer session (`InternalLogin` → term +
-  client_token), and agreeing recovery watermarks (`SyncRSCommitLSN`). **Write
-  data never enters the RAFT log**, only LSN watermarks and login tokens do.
+- **Consensus path (cold, RAFT).** RAFT is used for only four things: leader
+  election, the single-writer session (`InternalLogin` / `InternalLogout` → term +
+  client_token + lease), recovery watermarks (`SyncRSCommitLSN`), and membership
+  changes. **Write data never enters the RAFT log**, only LSN watermarks and
+  session tokens do.
 
 A second structural choice runs through everything: **durability and readability
 are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
@@ -60,9 +61,9 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | **last_append_lsn** | Highest LSN a replica has *appended* (present in its journal). |
 | **commit_lsn (≡ Synced)** | The *contiguous* committed prefix on a replica (Empty slots skipped): everything ≤ it is present and applied. The fill watermark. |
 | **rs_commit_lsn** | The replica-set commit LSN chosen at login = `max(quorum.last_append)`. |
-| **L** (login dLSN) | The `dLSN` login returns (= `rs_commit_lsn`). Boundary below which the client cannot name a write's LBA (prior-session data). |
+| **L** (login dLSN) | The `dLSN` login returns (= `rs_commit_lsn`). Boundary at/below (≤) which the client cannot name a write's LBA (prior-session data). |
 | **H** (readLSN / horizon) | The client's *contiguous quorum-acked prefix*, stamped on each read; the read reflects writes ≤ `H`. |
-| **startLSN** | The `dLSN` at the moment of a member change; the promotion watermark for the joining member. |
+| **startLSN** | The joining member's promotion watermark and its backlog/tail boundary. Initialized to the replica-set `dLSN` at the moment of the member change; advanced to the pinned CP's `commit_lsn` by each snapshot (re-)pin (recorded in snapshot metadata). Promotion requires the member's `commit_lsn ≥` the *current* `startLSN`. |
 
 **Slot / write states** (a slot is one `dLSN` on one replica)
 
@@ -71,7 +72,7 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | **Appended** | Data is in the journal and durable at quorum, but not yet readable. |
 | **Committed** | Applied to the LBA index; readable. |
 | **Missing** | A write known to exist but not held here; must be fetched from a peer (or declared Empty). |
-| **Empty** | A write that reached no replica and can't be fetched; a permanent no-op hole that commit skips. |
+| **Empty** | A slot proven never quorum-durable (a quorum of nodes is positively known to lack it); a permanent no-op hole that commit skips. A non-responding minority may still hold data there; the reconciliation rule (see Resync) discards it. |
 
 **Consensus & session**
 
@@ -79,7 +80,7 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 |---|---|
 | **RAFT / Raft** | Consensus protocol (leader election + replicated log). CRAFT uses it only on the cold path. |
 | **Paxos** | The older consensus family Raft descends from. |
-| **term** | RAFT term; bumped on each client login and carried on every IO to fence stale clients. |
+| **term** | The CRAFT session term, stored by `InternalLogin` (distinct from RAFT's internal election term). Bumped on each login, including the forced re-login after a membership change, and carried on every IO to fence stale clients. |
 | **client_token** | Identifies the single writer; set by `InternalLogin`. |
 | **quorum** | A majority of the replica set (2 of 3). |
 | **f** | Number of tolerated failures (`f = 1` for a 3-node set). |
@@ -91,10 +92,15 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 
 | Term | Meaning |
 |---|---|
-| **SyncRSCommitLSN** | RAFT entry that advances the replica-set commit watermark; the primary resync trigger. |
+| **SyncRSCommitLSN** | RAFT entry that advances the replica-set commit watermark; the primary resync trigger. Carries the `client_token` so replicas can verify it belongs to the current session. |
 | **InternalLogin** | RAFT entry that sets `client_token` + `term` (single-writer enforcement). |
-| **GetRSCommitLSN** | Non-RAFT peer query of a replica's `{commit_lsn, last_append_lsn}`. |
+| **InternalLogout** | RAFT entry recording logout / lease expiry: marks "no active client" and authorizes the leader stand-in. |
+| **lease** | Locally-evaluated client liveness (the watchdog); acted on only once `InternalLogout` commits. |
+| **watchdog** | Per-replica client-liveness timer, reset by writes / `keep_alive`; expiry triggers `GetRSCommitLSN` + `SyncRSCommitLSN`, and past the lease, the logout path. |
+| **GetRSCommitLSN** | Non-RAFT peer query of a replica's `{commit_lsn, last_append_lsn}`. Carries the `is_login` quiesce flag. Code: `get_rs_commit_lsn` / `get_lsns`. |
+| **keep_alive** | Client RPC: commit + watchdog reset. Its response carries `{commit_lsn, last_append_lsn}`, feeding the client's Missing map and the reconfig promotion gate. |
 | **FetchData** | Non-RAFT peer pull of missing journal slots (the resync data path). |
+| **ETERM / ENOTLEADER** | Rejection codes: stale session term on IO; login sent to a follower. |
 | **CommitAndRead** | A read that commits (materializes) the touched appended entry into the index, then serves. |
 | **merge key** | The convergence rule: highest `dLSN` per LBA wins, on every replica. |
 
@@ -105,9 +111,9 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | **HomeBlocks** | The block-volume store (the server side this page covers). |
 | **HomeStore** | The underlying storage engine (journal / index / blkdata / RAFT / CP). |
 | **homeobject** | A blob store on HomeStore; the template CRAFT follows for snapshot + `replace_member`. |
-| **CraftReplDev** | New per-volume CRAFT class (parallel to HomeStore's `repl_dev`). |
+| **CraftReplDev** | New per-partition CRAFT class (parallel to HomeStore's `repl_dev`); a volume owns one per partition. |
 | **CraftConnector** | Client-facing RPC frontend that translates to `CraftReplDev` calls. |
-| **CraftRaftListener** | `repl_dev_listener` handling the two CRAFT RAFT entries + snapshot / `replace_member` callbacks. |
+| **CraftRaftListener** | `repl_dev_listener` handling the CRAFT RAFT entries + snapshot / `replace_member` callbacks. |
 | **CraftJournalBackend** | Mockable journal abstraction wrapping the HomeStore logstore. |
 | **RaftReplDev / ReplDisk** | HomeStore's replication device classes. |
 | **replace_member / learner / flip_learner_flag** | HomeStore membership-change primitives CRAFT leans on. |
@@ -270,11 +276,11 @@ home_blocks API (create_volume / async_read / async_write)
 ```
 Client (initiator) --broadcast writes--> every replica's CraftConnector
   CraftConnector            (client-facing frontend; transport-agnostic)
-    -> CraftReplDev         (one per volume; multi-member RAFT group)
+    -> CraftReplDev         (one per partition; multi-member RAFT group)
        - write / read / commit / keep_alive / login / ...  (CRAFT API)
        - CraftJournalBackend  -> homestore logstore journal (write-through / FUA)
        - LBA index + blkdata for reads (CommitAndRead materializes on demand)
-       - CraftRaftListener: RAFT only for SyncRSCommitLSN + InternalLogin
+       - CraftRaftListener: RAFT only for SyncRSCommitLSN + InternalLogin/Logout
          (+ snapshot / replace_member callbacks for reconfiguration)
     -> homestore (RaftReplDev for consensus only; journal / index / blkdata / CP / snapshot)
 ```
@@ -285,7 +291,7 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 |---|---|---|---|
 | `CraftReplDev` | new | `src/lib/craft/craft_repl_dev.*` | The CRAFT API + per-partition state `{commit_lsn, last_append_lsn, client_token, term}` |
 | `CraftJournalBackend` | new (mockable) | `src/lib/craft/craft_repl_dev.*` | Journal slot write/read/truncate; production impl wraps the homestore logstore |
-| `CraftRaftListener` | new | `src/lib/craft/craft_repl_dev.*` | `on_commit` dispatch for the two RAFT entry types; snapshot + replace_member callbacks |
+| `CraftRaftListener` | new | `src/lib/craft/craft_repl_dev.*` | `on_commit` dispatch for the CRAFT RAFT entry types (`SyncRSCommitLSN`, `InternalLogin`, `InternalLogout`); snapshot + replace_member callbacks |
 | `CraftConnector` | new | `src/lib/craft/` (TBD) | Translate client RPCs ↔ `CraftReplDev` calls; leader redirect; term checks; transport-agnostic |
 | `Volume` wiring | changed | `src/lib/volume/volume.cpp` | Create a multi-member `CraftReplDev` for CRAFT-mode volumes; route IO |
 | `HomeBlocksImpl` wiring | changed | `src/lib/homeblks_impl.cpp` | `create_repl_dev_listener` returns a `CraftRaftListener`; volume lifecycle/recovery |
@@ -302,8 +308,10 @@ Client (initiator) --broadcast writes--> every replica's CraftConnector
 > random slot reads, `fill_gap(seq_num)` to mark an **`Empty`** slot (so the
 > contiguous watermark advances past it), and `truncate(seq_num)` at login. The
 > journal is bounded: the logstore reclaims below a checkpointed point, with CRAFT's
-> floor = `min(checkpointed commit_lsn, resync-retention window)`; a peer past that
-> window is caught up via the snapshot path, not FetchData.
+> floor = `min(checkpointed commit_lsn, last_append - retention_window)` (never
+> reclaim above the checkpointed commit, and always keep a retention window of
+> recent slots for FetchData); a peer that has fallen past the window is caught up
+> via the snapshot path, not FetchData.
 
 ---
 
@@ -360,8 +368,8 @@ sequenceDiagram
     Note over L: Leader-only. Follower replies<br/>ENOTLEADER + leader endpoint.
 
     Note over L,S3: Phase 1: collect replica LSN state (non-RAFT broadcast)
-    L->>S2: GetRSCommitLSN(term, my_commit, my_append)
-    L->>S3: GetRSCommitLSN(term, my_commit, my_append)
+    L->>S2: GetRSCommitLSN(is_login=true, term, my_commit, my_append)
+    L->>S3: GetRSCommitLSN(is_login=true, term, my_commit, my_append)
     S2-->>L: {commit=5, last_append=7}
     S3-->>L: {commit=10, last_append=11}
     Note over L: rs_commit_lsn = max(quorum.last_append) = 11
@@ -385,6 +393,7 @@ sequenceDiagram
     Note over L,S3: Phase 4: truncate stale tail (login-only, after InternalLogin commits)
     L->>S2: truncate(11) if last_append > 11
     L->>S3: truncate(11) if last_append > 11
+    Note over L: leader truncates its own tail too<br/>if last_append > 11
     Note over S2,S3: drop appended-but-not-quorum entries above rs_commit_lsn
 
     L-->>C: LoginResult{members, dLSN=11, term=T+1}
@@ -393,8 +402,14 @@ sequenceDiagram
 
 The watermark `rs_commit_lsn = max(quorum.last_append)` is **forced**, not a tuning
 choice; see [the recovery-watermark deep-dive](#1-the-recovery-watermark-maxquorumlast_append-is-forced).
-(`dLSN` is this partition's LSN, and the only LSN CRAFT uses. A volume comprises one or
-more such partitions.
+The poll set includes the leader itself (its `{my_commit, my_append}` ride the
+request), so the `max` is taken over a quorum of the full member set.
+
+**Everything on this page is per-partition**: one `CraftReplDev`, one RAFT group,
+one term, one login, one `dLSN` space per partition. A client attached to a
+multi-partition volume runs an independent CRAFT session per partition. (The
+development scaffold provisions one partition per volume, so `vol_id` doubles as
+the partition id in v1 code.)
 
 **Fencing the old session (quiesce barrier).** A replica quiesces old-session writes
 the moment it receives the login poll: `GetRSCommitLSN` carries an `is_login` flag,
@@ -449,14 +464,15 @@ achieved watermark; a stall at a hole is **not** an error (resync fills it).
 **Recovery:** the journal is FUA-durable, so a CommitAndRead'd entry survives a crash
 even if a CP had not yet flushed the index. On restart the replica rebuilds its
 appended-above-`commit_lsn` set from the journal and reads re-CommitAndRead, so no
-readable slot (≤ `H`, hence quorum-durable) is ever lost.
+readable slot (≤ `H`, hence covered by the horizon guarantee) is ever lost.
 
 **Read: the readLSN protection.** Reads are unicast to **one** replica, and the
 **client** decides where it is safe to read: it knows the LBA range of every write
 *it* issued. Each read carries a **horizon `H`** (the *readLSN*) = the client's
-**contiguous quorum-acked prefix**: every LSN ≤ `H` is quorum-durable (not merely
-submitted), so a read never reflects a sub-quorum write that could vanish and a
-servable replica always exists. The replica returns the latest version ≤ `H` for the
+**contiguous quorum-acked prefix**: every LSN ≤ `H` above `L` is quorum-durable
+(acked, not merely submitted), and everything ≤ `L` is covered by the login
+watermark guarantee (held in full by the login leader). Either way, a read never
+reflects a write that could vanish, and a servable replica always exists. The replica returns the latest version ≤ `H` for the
 range: if that write is present but not yet committed, it **commits it first
 (CommitAndRead, it already holds the data, so no fetch)** and serves from the index;
 writes above `H` are ignored. A replica may serve `read([lba, lba+len), H)` iff:
@@ -507,8 +523,14 @@ entries on write-ACKs, and learns resync-fills from **`{commit_lsn, last_append_
 carried in each `keep_alive` / `get_lsns` response** (pruning any Missing slot ≤ that
 replica's `commit_lsn`); staying **conservatively stale** when unsure (treat a slot as
 Missing, route elsewhere) is safe, at the cost of under-using a replica. After login
-the client initializes the horizon **`H := L`** (all data through `L` is
-quorum-durable), then advances `H` with its contiguous quorum-acked prefix.
+the client initializes the horizon **`H := L`**: every slot ≤ `L` is held by the
+fully-filled login leader, and the `Synced ≥ L` gate routes reads at that horizon
+only to filled members, so reads are safe there while Phase-2 resync restores full
+replication in the background. (A slot ≤ `L` held by the leader alone means its
+other holder is already unavailable; losing the leader too before resync heals is a
+second failure, the same dual-failure accounting as the reconfiguration live-tail
+note.) Above `L`, the client advances `H` with its own contiguous quorum-acked
+prefix.
 
 ---
 
@@ -516,7 +538,7 @@ quorum-durable), then advances `H` with its contiguous quorum-acked prefix.
 
 `SyncRSCommitLSN` is the primary recovery mechanism. It carries only an LSN
 watermark (no data). On apply, a replica that is behind pulls the missing slots
-from a peer, then advances its commit watermark.
+from its peers (broadcast + accumulate), then advances its commit watermark.
 
 ```mermaid
 sequenceDiagram
@@ -531,11 +553,13 @@ sequenceDiagram
 
     Note over S3: on apply: last_append < N<br/>=> missing slots {m1..mk} <= N
     loop until no missing slot <= N
-        S3->>P: FetchData([missing lsns])
-        P-->>S3: JournalSlot[] {lsn,lba,len,data | is_empty}
-        alt slot present on peer
+        S3->>P: FetchData([missing lsns]) broadcast
+        S3->>L: FetchData([missing lsns]) broadcast
+        P-->>S3: JournalSlot[] {lsn,lba,len,data | is_empty | omitted}
+        L-->>S3: JournalSlot[] {lsn,lba,len,data | is_empty | omitted}
+        alt slot present on any peer
             Note over S3: append to journal.<br/>last_append = max(last_append, lsn).<br/>drop from missing set
-        else slot on no peer
+        else quorum positively lacks the slot (not-present / known-Empty)
             Note over S3: mark slot Empty (permanent no-op hole).<br/>commit may advance past it
         end
     end
@@ -551,17 +575,27 @@ resync cycle; for a slot merely absent from its journal it **omits the entry** f
 response (that reads as *not-present-here*). So a responder never reports `Empty` for data
 it simply lacks, which is what keeps "quorum says Empty" from being spoofed by absence.
 A lagging replica **broadcasts** `FetchData` to
-its peers and accumulates responses; it marks a slot **Empty** only when a **quorum**
-report *not-present / known-Empty* (a slot ≤ `rs_commit_lsn` absent from a responding
-quorum was never quorum-durable, so `Empty` is safe). A single peer's *not-present* is
-**not** enough, and a partial response (a peer down) **stalls** those slots rather
-than declaring `Empty`. Commit advances past `Empty` slots but never past an
+its peers and accumulates responses; it marks a slot **Empty** only when a **quorum of
+nodes is positively known to lack it** (not-present / known-Empty). The fetcher counts
+itself toward that quorum: its own journal genuinely lacks what it is fetching, so with
+N=3 the fetcher plus one confirming peer suffices. This is safe by quorum intersection:
+any quorum known to lack the slot intersects every possible write quorum, so a
+quorum-durable write can never be declared `Empty`. Non-responders never count; slots
+whose confirming quorum cannot be assembled **stall** as `Missing` rather than
+defaulting to `Empty`. Commit advances past `Empty` slots but never past an
 unresolved **Missing** one.
+
+**Reconciliation (Empty beats held data).** A replica can hold *Appended* data in a
+slot the replica set has since declared `Empty` (e.g. it was down through the login
+that declared it). On learning the verdict (during its own resync or login apply) it
+**discards that data**. This is safe for the same reason login truncation is safe: a
+declared-`Empty` slot was provably never quorum-durable, so the data was never acked,
+and discarding it is what keeps replicas convergent.
 
 **Truncation is login-only.** `SyncRSCommitLSN` apply (watchdog / periodic) **never
 truncates**: above-watermark appends are the live tail the current client is still
 writing. Truncation above `rs_commit_lsn` is a **login-only** action, performed by the
-leader after `InternalLogin` commits.
+leader on every member (itself included) after `InternalLogin` commits.
 
 ---
 
@@ -572,13 +606,16 @@ gating that homestore (being RAFT-log-based) cannot see.** Verified against
 homestore `dev/v8.x`.
 
 **Constraint:** single-member-at-a-time (add-one / remove-one; compose for bigger
-moves). Preserves *write-quorum ∩ poll-quorum ≠ ∅* by construction, no joint
-consensus.
+moves). This is the data-plane safety mechanism across a change: a quorum-acked
+write is held by ≥2 members of the old set and at most one member leaves, so **at
+least one holder survives into the new set**; the resync loop then restores it to
+full width (see the live-tail note below). No joint consensus.
 
 **Reduced-availability window is control-plane only.** homestore flips OUT to a
-learner, commits `HS_CTRL_START_REPLACE`, then adds IN, so RAFT voting briefly drops
-to 2-of-2 for the span of one RAFT commit (not shrinkable below it; a voter failure in
-that window stalls the *cold* path until recovery). **The data plane is unaffected:**
+learner, commits `HS_CTRL_START_REPLACE`, then adds IN as a learner, so RAFT voting
+runs 2-of-2 from the OUT flip until IN promotes, i.e. for the catch-up duration (a
+voter failure in that window stalls the *cold* path, elections and logins, until
+recovery). **The data plane is unaffected:**
 the client keeps writing 2-of-3 to the still-synced {A,B,C} (the outgoing member is a
 RAFT learner but still holds and journals data, and the client refreshes its member
 set only at re-login on completion), and the data path is leaderless, so a running
@@ -605,27 +642,44 @@ split doing its job.
 
 **Catch-up is pull-based** (so the client never broadcasts to a catching-up
 member): the **backlog** comes via the snapshot path; the **tail + small gaps**
-come via the existing `SyncRSCommitLSN → FetchData` loop above. "Advance startLSN
-when the missing list hits its upper bound" mirrors homestore's
-`resync_log_idx_threshold` fall-back-to-baseline.
+come via the existing `SyncRSCommitLSN → FetchData` loop above. If the tail grows
+too large for `FetchData` (the missing list runs past the journal retention
+window), fall back to a fresh snapshot, which advances `startLSN`; this mirrors
+homestore's `resync_log_idx_threshold` fall-back-to-baseline.
 
 **Promotion (learner → voter)** is gated by **CRAFT's `commit_lsn ≥ startLSN`**,
 *not* homestore's rLSN-based monitor (which is blind to CRAFT data, since data
-isn't in the log). `startLSN` = the dLSN at the moment of the change; the member
-reports `commit_lsn` in its keepalive response. **This gate is also the data-plane
-quorum-safety mechanism**: a member must hold data through `startLSN` before it
-can count as a poll-quorum participant, else a later login could poll a quorum that
-misses acked writes.
+isn't in the log). `startLSN` starts as the dLSN at the moment of the change and
+advances with each snapshot pin (see Frozen view); the member reports `commit_lsn`
+in its `keep_alive` response. **This gate is the data-plane quorum-safety mechanism
+for the backlog**: a member must hold data through `startLSN` before it can count
+as a poll-quorum participant.
+
+**The live tail across removal: healed by resync, not fenced.** Promotion protects
+the backlog. For the live tail: a write acked by `{A, OUT}` just before OUT leaves
+still has **A as its surviving holder** in the new set, and the other members were
+already *sent* it (the client broadcasts to all; a member without it is either
+acking late or already faulted) or will **pull** it via the normal
+`SyncRSCommitLSN → FetchData` loop. Losing that write now requires A to fail
+*before* resync lands it on a second member, on top of whatever kept the broadcast
+copy from landing in the first place: a **dual failure**, outside the `f = 1`
+contract. A login can only miss the write if A is down at poll time (the poll is a
+broadcast; every responder counts). The identical window exists if OUT *dies*
+instead of being removed, and no fence can be placed on a death, so CRAFT does
+**not** fence removal: the data plane stays unaffected by a planned change, and the
+brief single-holder exposure is the same degraded-then-heal window every unplanned
+failure already creates.
 
 **Snapshot callbacks (modeled on homeobject's `ReplicationStateMachine`)**: the
-closest existing template. Mapping: homeobject PG → CRAFT volume; its shard+blob
+closest existing template. Mapping: homeobject PG → CRAFT partition; its shard+blob
 hierarchy → CRAFT's flat LBA index + block data (one level, simpler). Transfer is a
 resumable, `objId`-cursored message stream (volume metadata → index+data batches →
 `LAST_OBJ_ID`), with a leader-side iterator in `snp_obj->user_ctx`, a follower-side
 receive handler that persists progress to a superblock for mid-resync crash
 recovery, async block prefetch with bounded inflight, and per-message CRC. Inherited
-gotchas: consistent-LSN capture (a concurrent higher commit can overwrite an LBA
-mid-stream → verify/re-read), never block in the callbacks, keep the member
+gotchas: consistent-LSN capture (homeobject needed verify/re-read because a
+concurrent higher commit can overwrite an LBA mid-stream; CRAFT sidesteps this by
+serializing from the pinned CP below), never block in the callbacks, keep the member
 not-readable until the last object (this *is* the `startLSN` gate).
 
 **Frozen view (decided): CP-pinned and bounded.** On
@@ -640,13 +694,15 @@ to its superblock; a leader failure mid-transfer restarts the snapshot, and the
 follower resumes from its cursor or discards and restarts cleanly.
 
 **Self-elected stand-in client (recovery while detached).** homestore's
-`replace_member` runs without a client, but CRAFT data-plane convergence (proposing
-`SyncRSCommitLSN`, driving the promotion gate) is normally client-driven. When
-detached, the **RAFT leader self-elects** to drive just that. No app IO when detached
-means no live tail, so it is pure backlog catch-up. Leader-only, so no stand-in
-split-brain.
+`replace_member` runs without a client, but CRAFT data-plane convergence normally
+rides client activity: the RAFT **leader always proposes** `SyncRSCommitLSN` (a
+client cannot propose a RAFT entry), triggered by the client's `keep_alive` / commit
+traffic, its watchdog, or the periodic checkpoint. When detached there is no traffic
+to ride, so the **leader self-elects as a stand-in client** to drive just that. No
+app IO when detached means no live tail, so it is pure backlog catch-up.
+Leader-only, so no stand-in split-brain.
 
-**Logout / lease (decided): hybrid.** A locally-evaluated **lease** (the keepalive
+**Logout / lease (decided): hybrid.** A locally-evaluated **lease** (the `keep_alive`
 watchdog) *detects* that the client is gone; a committed RAFT **`InternalLogout` /
 lease-expiry entry** grants the *authority to act*. The leader self-elects only after
 that entry commits (serialized, survives leader failover, and avoids a new leader
@@ -657,7 +713,7 @@ following login is unambiguously a fresh session).
 **Net CRAFT-owned build list (small; everything else is homestore):**
 
 1. The four snapshot callbacks shipping CRAFT's committed index + blocks.
-2. The `commit_lsn ≥ startLSN` promotion gate (keepalive response carries
+2. The `commit_lsn ≥ startLSN` promotion gate (the `keep_alive` response carries
    `commit_lsn`), interposed on `complete_replace_member`.
 3. The committed logout / lease record + leader self-election.
 4. Term-bump / re-login on `HS_CTRL_COMPLETE_REPLACE` so an attached client refreshes
@@ -698,12 +754,16 @@ the new term fences the old client out).
 hold it; any polled quorum of 2 intersects that set, so at least one polled node
 reports `last_append ≥ k`, hence `max(quorum.last_append) ≥ k`. The real constraint
 this names: **write-quorum ∩ poll-quorum ≠ ∅, always**, automatic on fixed
-membership; the place it bites is reconfiguration (hence single-member-at-a-time).
+membership. Across a membership change the guarantee is carried differently: at
+most one member leaves, so every quorum-acked write keeps at least one surviving
+holder, and resync restores full width; losing the tail then takes a dual failure.
+See the live-tail note in [Reconfiguration](#reconfiguration-membership-change).
 
 ### 2. Read eligibility: LBA-overlap, not a contiguous gate
 
 Reads are unicast to one client-chosen replica, and readability is **per-LBA**, not
-per-contiguous-LSN. A replica may serve `read([lba, lba+len), H)` iff it holds every
+per-contiguous-LSN. A replica may serve `read([lba, lba+len), H)` iff it is filled to
+`L` (the two-region split below) and it holds every
 write ≤ `H` overlapping the range; equivalently, **no Missing slot ≤ `H` overlaps**
 `[lba, lba+len)`. A hole on an unrelated LBA is irrelevant. Gating reads on a
 contiguous `Synced` prefix would be wrong twice
@@ -748,8 +808,8 @@ the leader-stand-in having pre-driven resync while detached.
 
 (So delegates don't relitigate.)
 
-- **Recovery watermark** = `max(quorum.last_append)`: **forced**. Delete the
-  `commit_lsn` "conservative" option from the protocol doc.
+- **Recovery watermark** = `max(quorum.last_append)`: **forced**, not a tuning
+  choice (see the deep-dive). There is no safe "conservative" `commit_lsn` variant.
 - **Consistency target** = single-writer block semantics (causal read-after-write +
   read stability + convergence), **not** linearizability/transactions.
 - **Read eligibility**: **client-driven, per-LBA-overlap.** Each read carries a
@@ -768,7 +828,12 @@ the leader-stand-in having pre-driven resync while detached.
   `replace_member`/learner/snapshot/CP; CRAFT owns 4 items; catch-up is pull-based;
   promotion gated by `commit_lsn ≥ startLSN`; detached recovery via a leader
   self-elected stand-in client.
-- **Session fencing (Option A)**: a login-scoped **quiesce barrier** (an `is_login`
+- **No removal fence**: across a replace, acked-tail safety = broadcast to all +
+  at least one surviving holder (single-member-at-a-time) + server-side resync.
+  Losing tail data requires a dual failure, outside the `f = 1` contract; a fence
+  would pause the data plane during a planned change and cannot close the
+  equivalent unplanned-death window.
+- **Session fencing**: a login-scoped **quiesce barrier** (an `is_login`
   poll flag) fences the prior writer at the login poll, turning a would-be silent
   ack-then-truncate into an explicit reject; the attach layer is *also* expected to
   hard-fence on failover (defense in depth). See Login.
@@ -777,10 +842,10 @@ the leader-stand-in having pre-driven resync while detached.
 
 ## Open items
 
-*(The logout/lease record and the snapshot frozen-view mechanism are now decided; see
+*(The logout/lease record and the snapshot frozen-view mechanism are decided; see
 [Reconfiguration](#reconfiguration-membership-change).)*
 
-- **Real transport (IP/TCP)**: planned (CRAFT-1 / SDSTOR-22297). The in-process
+- **Real transport (IP/TCP)**: planned (CRAFT-1). The in-process
   multi-`HomeBlkDisk` + direct-API-call path is a **development scaffold** to build
   and validate the protocol in parallel with transport selection, *not* the end
   state. `CraftConnector` stays transport-agnostic so the chosen transport drops in
@@ -790,7 +855,7 @@ the leader-stand-in having pre-driven resync while detached.
 
 ## Implementation work breakdown
 
-Epic **SDSTOR-22382**. Full per-story acceptance criteria live in the repo at
+Full per-story acceptance criteria live in the repo at
 `docs/craft/subtasks.md`; this is the shape.
 
 | Story | Scope | Depends on |
@@ -804,7 +869,7 @@ Epic **SDSTOR-22382**. Full per-story acceptance criteria live in the repo at
 | **S7** | Login orchestration (leader-side; watermark = `max(quorum.last_append)`) | S2, S4, S5, S6 |
 | **S8** | CRAFT volume lifecycle: create multi-member group, recover state from journal/superblock | S1 |
 | **S9** | `CraftConnector` frontend (transport-agnostic; in-process scaffold first) | S2, S3, S7 |
-| **S10** *(new)* | Reconfiguration: `replace_member` integration + 4 snapshot callbacks (CP-sourced payload, homeobject-modeled) + `commit_lsn ≥ startLSN` promotion gate + logout/lease record + leader self-election + re-login on complete | S5, S6, S8 |
+| **S10** | Reconfiguration: `replace_member` integration + 4 snapshot callbacks (CP-sourced payload, homeobject-modeled) + `commit_lsn ≥ startLSN` promotion gate + logout/lease record + leader self-election + re-login on complete | S5, S6, S8 |
 
 **Development scaffold:** all of this is implementable and testable now with
 multiple in-process `HomeBlkDisk` instances making direct API calls (catch-up is
