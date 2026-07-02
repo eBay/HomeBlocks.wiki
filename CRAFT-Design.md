@@ -55,8 +55,7 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | Term | Meaning |
 |---|---|
 | **LSN** | Log Sequence Number. |
-| **dLSN** | Data LSN: the per-partition number the client assigns to each write (its "position"). |
-| **gLSN** | Global (volume-level) LSN, **reserved for future multi-partition volumes** (a volume spanning several `dLSN` partitions). Today one volume = one partition, so `gLSN` and `dLSN` coincide. |
+| **dLSN** | Data LSN: the per-partition number the client assigns to each write (its "position"). Dense (contiguous) within a partition. This is the only LSN CRAFT itself uses. |
 | **rLSN** | RAFT log index. Distinct from `dLSN` (data is not in the RAFT log). |
 | **last_append_lsn** | Highest LSN a replica has *appended* (present in its journal). |
 | **commit_lsn (≡ Synced)** | The *contiguous* committed prefix on a replica (Empty slots skipped): everything ≤ it is present and applied. The fill watermark. |
@@ -85,7 +84,8 @@ are decoupled.** *Appended* (quorum journaled the data, durable) ≠ *Committed*
 | **quorum** | A majority of the replica set (2 of 3). |
 | **f** | Number of tolerated failures (`f = 1` for a 3-node set). |
 | **RS** / Replica Set | The nodes holding one partition's copies (typically 3). |
-| **partition** | A replicated region of a volume; in CRAFT, partition ≈ volume. |
+| **partition** | The independent replica-set CRAFT replicates. A volume comprises one or more partitions; a given LBA maps to exactly one partition, so overlapping writes always land in the same partition (which is why the per-partition `dLSN` is a sufficient merge key). |
+| **volume** | Comprises one or more partitions. CRAFT operates per-partition (`dLSN`). |
 
 **RPCs, RAFT entries & rules**
 
@@ -375,21 +375,26 @@ sequenceDiagram
     Note over L,S3: Phase 2: SyncRSCommitLSN(11) via RAFT (data NOT in log)
     L->>S2: RAFT replicate SyncRSCommitLSN(11, token)
     L->>S3: RAFT replicate SyncRSCommitLSN(11, token)
-    Note over S2,S3: on apply, if behind FetchData up to 11.<br/>commit_lsn = 11. if last_append > 11, truncate(11)
+    Note over S2,S3: on apply, if behind FetchData up to 11.<br/>commit_lsn = 11. (no truncation here, login-only step below)
 
     Note over L,S3: Phase 3: InternalLogin(token, term+1) via RAFT
     L->>S2: RAFT replicate InternalLogin(token, T+1)
     L->>S3: RAFT replicate InternalLogin(token, T+1)
     Note over S2,S3: store client_token, term=T+1.<br/>reject IO with any other term
 
-    L-->>C: LoginResult{members, dLSN=11, term=T+1, gLSN}
+    Note over L,S3: Phase 4: truncate stale tail (login-only, after InternalLogin commits)
+    L->>S2: truncate(11) if last_append > 11
+    L->>S3: truncate(11) if last_append > 11
+    Note over S2,S3: drop appended-but-not-quorum entries above rs_commit_lsn
+
+    L-->>C: LoginResult{members, dLSN=11, term=T+1}
     Note over C: open a queue per member, begin IO at dLSN+1
 ```
 
 The watermark `rs_commit_lsn = max(quorum.last_append)` is **forced**, not a tuning
 choice; see [the recovery-watermark deep-dive](#1-the-recovery-watermark-maxquorumlast_append-is-forced).
-(`dLSN` is this partition's LSN; `gLSN` is the volume-global LSN. In CRAFT a volume
-maps to a single partition, so `gLSN` and `dLSN` coincide.)
+(`dLSN` is this partition's LSN, and the only LSN CRAFT uses. A volume comprises one or
+more such partitions.
 
 **Fencing the old session (quiesce barrier).** A replica quiesces old-session writes
 the moment it receives the login poll: `GetRSCommitLSN` carries an `is_login` flag,
@@ -399,8 +404,10 @@ before the barrier (quorum intersection), so login truncation above `rs_commit_l
 can never discard an acked write, and a would-be zombie writer is **rejected**
 (explicit error) rather than acked-then-silently-truncated. Watchdog/periodic
 `GetRSCommitLSN` polls carry `is_login=false` and **never** quiesce (they ride the
-live tail). The quiesce releases if the login aborts (cannot reach quorum), so a
-failed login cannot wedge the current owner. **Assumption:** the attach layer (CSI)
+live tail). The quiesce **releases** on either of: an explicit *login-aborted* signal
+the leader sends when it cannot reach quorum, or a replica-side quiesce timeout (a small
+multiple of the login round-trip) that fires if that signal is lost, so a failed or
+partitioned login can never wedge the current owner. **Assumption:** the attach layer (CSI)
 should *also* hard-fence the prior client on failover (reservation / network revoke);
 the quiesce barrier is CRAFT-side defense-in-depth.
 
@@ -414,7 +421,7 @@ leader).
 
 ## Write, Commit, Read, and readLSN protection
 
-**Write.** The client assigns `++next_lsn`, broadcasts `write(term, lsn, glsn,
+**Write.** The client assigns `++next_lsn`, broadcasts `write(term, lsn,
 lba, len, data)` to all replicas. Each validates `term`, appends the data to its
 journal at slot `lsn` (zero-copy, may arrive out of order), advances
 `last_append_lsn`, and acks, **per write**, since in-flight I/O is unordered.
@@ -538,7 +545,12 @@ sequenceDiagram
 ```
 
 **Declaring `Empty` (precise rule).** `FetchData` returns one of *present+data*,
-*not-present-here*, or *known-Empty*. A lagging replica **broadcasts** `FetchData` to
+*not-present-here*, or *known-Empty*, per slot. The peer's obligation is exact: it
+returns `is_empty=true` **only** for a slot it has *positively* marked `Empty` in a prior
+resync cycle; for a slot merely absent from its journal it **omits the entry** from the
+response (that reads as *not-present-here*). So a responder never reports `Empty` for data
+it simply lacks, which is what keeps "quorum says Empty" from being spoofed by absence.
+A lagging replica **broadcasts** `FetchData` to
 its peers and accumulates responses; it marks a slot **Empty** only when a **quorum**
 report *not-present / known-Empty* (a slot ≤ `rs_commit_lsn` absent from a responding
 quorum was never quorum-durable, so `Empty` is safe). A single peer's *not-present* is
@@ -616,13 +628,14 @@ gotchas: consistent-LSN capture (a concurrent higher commit can overwrite an LBA
 mid-stream → verify/re-read), never block in the callbacks, keep the member
 not-readable until the last object (this *is* the `startLSN` gate).
 
-**Frozen view (decided): CP-pinned, bounded, with a verify/retry fallback.** On
+**Frozen view (decided): CP-pinned and bounded.** On
 snapshot need, `trigger_cp_flush`, pin that CP, and serialize the committed
-index+blocks as of it. The snapshot's **`startLSN` = `commit_lsn` at the pinned CP,
-stored in the snapshot metadata** so the tail FetchData loop resumes correctly.
-**Bound the pin** (time / size); a transfer that exceeds it re-pins a fresher CP and
-restarts, or falls back to verify-on-read / retry for the tail (guards concurrent
-overwrite). **Restartable:** the follower checkpoints its receive cursor + `startLSN`
+index+blocks as of it. Because the payload is read from a **pinned CP (a point-in-time
+freeze)**, writes that land after the CP cannot mutate it, so **no verify-on-read is
+needed** for what the snapshot ships. The snapshot's **`startLSN` = `commit_lsn` at the
+pinned CP, stored in the snapshot metadata** so the tail FetchData loop resumes correctly.
+**Bound the pin** (time / size); a transfer that exceeds the bound releases the CP,
+re-pins a fresher one, and restarts with the new `startLSN`. **Restartable:** the follower checkpoints its receive cursor + `startLSN`
 to its superblock; a leader failure mid-transfer restarts the snapshot, and the
 follower resumes from its cursor or discards and restarts cleanly.
 
@@ -703,6 +716,20 @@ keeps a per-replica, LBA-aware Missing map, so it only routes a read to a replic
 that can serve it. Hence the read path **never fetches**. Peer fetch is
 resync-only.
 
+**Mental model (from the RAID1 it replaces).** This per-replica Missing map acts as a
+**multi-dimensional dirty-bitmap**. A RAID1 mirror keeps a one-dimensional dirty-region
+log so a stale mirror resyncs only the dirty regions instead of the whole disk; CRAFT keys
+the same idea by `(replica, LBA range, dLSN)`. Reads route around exactly the stale ranges
+of each replica and resync fetches exactly those, so a partially-behind replica still serves
+every range it is clean on.
+
+**Crucially, unlike a RAID1 bitmap the dirty state is not opaque to the replicas.** A RAID1
+dirty-region log lives in the controller, so the mirror members are dumb and the controller
+must drive every resync. In CRAFT the same information is materialized in each replica's own
+slot state (Missing / Empty / the `commit_lsn` watermark), so replicas resync **from each
+other** via `SyncRSCommitLSN` + `FetchData` with no client in the loop. That moves resync
+traffic off the client and is why catch-up is **server-side, not client-driven**.
+
 **The one place a contiguous watermark is right: the login dLSN `L`.** At/below `L`
 are prior-session writes whose LBAs the client cannot name, so it can't run the
 overlap check there: a member must be **fully filled to `L`** (`Synced ≥ L`) before
@@ -734,6 +761,9 @@ the leader-stand-in having pre-driven resync while detached.
   it; device power-safety guaranteed by deployment.
 - **dLSN** = deterministic merge key (highest-per-LBA wins everywhere); no
   overlapping-write serialization.
+- **Scope** = CRAFT replicates a single **partition**. A volume comprises one or more
+  partitions; `dLSN` is per-partition (dense) and does all the CRAFT work (merge key,
+  watermarks, Missing/Empty, recovery).
 - **Reconfiguration**: single-member-at-a-time; lean on homestore
   `replace_member`/learner/snapshot/CP; CRAFT owns 4 items; catch-up is pull-based;
   promotion gated by `commit_lsn ≥ startLSN`; detached recovery via a leader
