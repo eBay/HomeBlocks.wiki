@@ -28,6 +28,7 @@
 - [Write, Commit, Read, and readLSN protection](#write-commit-read-and-readlsn-protection)
 - [Resync / catch-up: the FetchData loop](#resync--catch-up-the-fetchdata-loop)
 - [Reconfiguration (membership change)](#reconfiguration-membership-change)
+- [Skinny mode: decoupled data and config durability](#skinny-mode-decoupled-data-and-config-durability)
 - [Correctness deep-dives](#correctness-deep-dives)
 - [References](#references)
 
@@ -242,8 +243,8 @@ isolated win is **quorum-ack**. Everything else it inherits or refines.
 | **Amazon EBS** | 2 * | ✗ chain | R (chain) | 1 | ✗ commit at tail | ✗ | ✓ | ✓ Physalia |
 | **Array / controller** | 2 | ✗ controller | 2 | 1 | ✗ | ✗ | ✓ | ✗ |
 | **RAID1 (md)** | 2 | ✓ | 1 | 1 | ✗ all mirrors | ✓ coarse § | ✗ host-driven | ✗ |
-| **DRBD9** | 2–N (≤32) | ✓ | 1 | 1 | ✗ sync-to-all † | ~ gated ¶ | ✓ peer-to-peer | ~ own quorum ‡ |
-| **CRAFT** | N (3) | ✓ | 1 | 1 | **✓** | ✓ per-write | ✓ | ✓ Raft |
+| **DRBD9** | 2-N (≤32) | ✓ | 1 | 1 | ✗ sync-to-all † | ~ gated ¶ | ✓ peer-to-peer | ~ own quorum ‡ |
+| **CRAFT** | 2-N (≤20) | ✓ | 1 | 1 | **✓** | ✓ per-write | ✓ | ✓ Raft |
 
 Legend: ✓ yes, ✗ no, ~ partial. **Write hops to ack** = serial network traversals before a
 write is durable: a parallel broadcast fans out in **1**, routing through a primary adds one
@@ -875,6 +876,102 @@ to refresh its member set. Re-login is triggered by `ETERM`: the client re-login
 **presenting its `client_token`**; the leader accepts only if that token is the **current
 owner** (returns a fresh term + members) and **rejects a superseded token**, so a deposed client
 cannot reclaim the volume. In-flight writes are re-driven under the new term.
+
+---
+
+## Skinny mode: decoupled data and config durability
+
+CRAFT has **two independent durability axes**, because the data plane and the consensus plane
+are separate systems (that separation is the whole design):
+
+- **Data durability `N`** (`N >= 2`): the number of **data replicas**. A write is durable when a
+  **majority of the `N` data members** have journaled it. `N` is the data-plane replication
+  factor: what survives disk / host loss.
+- **Config durability `M`** (`M >= 3`, typically odd): the number of **consensus voters** (the
+  RAFT group). A **majority of `M`** elects a leader, commits the writer session, agrees a
+  recovery watermark, and commits a membership change. `M` keeps the *control plane* available
+  across voter loss.
+
+**Data members are always RAFT voters** (a replica is tracked and reconfigured *through* the RAFT
+group, so it must be in it), which forces `N <= M`: `N > M` is not a configuration. The `M - N`
+voters that are not data members are **arbiters**. So there are two member kinds:
+
+- **data + voter**: a normal replica.
+- **voter only (arbiter / witness)**: votes, stores no data (`M - N` of them).
+
+When **`N == M`** there are no arbiters and every member both stores and votes: the symmetric
+configuration (classic three-way is `N = M = 3`). **Skinny mode is `N < M`** (the only way `N`
+and `M` can differ), where the voter set is a strict superset of the data set. Note `N = 2`
+forces skinny: two data members alone give only `M = 2` voters, which tolerates no voter loss, so
+a config-durable two-copy volume needs at least one arbiter to reach `M >= 3`.
+
+| Config | `N` | `M` | Members | Character |
+|---|---|---|---|---|
+| Symmetric (`N=M`) | 3 | 3 | 3 data+voter | Redundant through one data loss; majority-of-3 write keeps the quorum-ack latency win. |
+| Skinny (`N<M`) | 2 | 3 | 2 data+voter, 1 arbiter | RAID1 replacement: two copies plus a witness, at two-copy cost. Majority-of-2 is *both*, so no quorum-ack slack. |
+| Skinny (`N<M`) | 2 | 5 | 2 data+voter, 3 arbiters | Two copies, five-voter control plane (tolerates two voter losses). Config-resilient, data-lean. |
+| Skinny (`N<M`) | 3 | 5 | 3 data+voter, 2 arbiters | Three copies plus a two-voter cushion; keeps the quorum-ack write and tolerates two voter losses. |
+
+Skinny mode replaces a two-way mirror (RAID1 / DRBD two-way) at two-copy data cost while folding
+in what those systems delegate to an external cluster manager: consensus-managed failover,
+single-writer fencing, and safe online member replace.
+
+**The load-bearing safety rule: the two quorums never mix.** Durability is decided by the **data
+quorum** (a majority of the `N` data members) and is **never** derived from the consensus quorum.
+An arbiter's vote counts toward `M`, never toward a write's durability. This is what makes a
+witness safe here where it is the classic trap elsewhere: a write on too few data copies can
+never be reported durable, because CRAFT does not infer durability from a RAFT ack. Systems that
+conflate the two (a witness vote satisfying a "majority-durable" write) hit the well-known
+arbiter bug; CRAFT's data / consensus split rules it out by construction.
+
+**Roles that follow from the split** (identical in every configuration):
+
+- **Client I/O targets data members only.** Writes, reads, and `keep_alive` go to data members;
+  arbiters are never an I/O target. `LoginResult` hands the client the data set as its I/O
+  targets; it may hit an arbiter at most for a leader redirect at login, then never again.
+- **The leader is always a data-and-voter member,** never an arbiter: it holds the recovery
+  watermark (`rs_commit_lsn = max` over *data* members) and is the post-login sole reader while
+  peers catch up. Arbiters are voters but election-ineligible. Failover works as long as one
+  leader-eligible data member sits in a surviving voter majority.
+- **Arbiters are excluded from all data-side accounting:** not a `FetchData` source, not in the
+  `all_committed_lsn` reclaim floor, not part of the "quorum known to lack" for `Empty` verdicts.
+  An arbiter's listener treats data applies as no-ops.
+
+**The two planes degrade independently.** Losing data members lowers the live `N`; losing voters
+lowers the live `M`; neither event touches the other quorum. So a volume can be **data-degraded
+but config-healthy** (lost a copy, voters fine, so it can add and resync a replacement) or
+**config-stuck but data-intact** (lost a voter majority, so the data is safe on its members but
+there is no leader until voters return). A symmetric `N = M = 3` set that loses two members is
+*both* at once (one copy and one voter left, no majority) and fail-stops on its own; a skinny
+`N=2, M=3` set that loses one data member is only data-degraded (a voter majority survives),
+which is precisely why skinny mode has to make the degraded-write policy explicit where the
+symmetric set gets fail-stop for free.
+
+**The degraded-write policy (when the live `N` cannot meet the data quorum).** Because the
+write-ack threshold is a data-plane property and arbiters are never data copies, surviving voters
+do **not** make an under-replicated write more durable. Two policies, both consistency-safe,
+differ only in the promise:
+
+- **Fail-stop (recommended default):** do not ack a write that cannot reach its data quorum. The
+  volume keeps serving reads but parks or errors writes until a rebuild restores a copy.
+  Preserves *acked implies the promised `N`-durability*.
+- **Degraded-accept (explicit opt-in, RAID1 parity):** keep acking to the surviving copies, mark
+  the volume degraded, rebuild urgently. Acked writes in this window carry only the reduced copy
+  count (single-copy `f = 0` at the extreme) until the rebuild restores `N`: exactly RAID1's
+  degraded contract.
+
+In both, the surviving voters keep the control plane alive so a replacement data member can be
+added and resynced online (normal snapshot plus `FetchData`, promoted at
+`commit_lsn >= startLSN`), which restores `N`. Availability, not durability, is the arbiter's
+contribution.
+
+**Rejected alternative: arbiters stay data-less.** It is tempting to close the single-copy window
+by having a surviving data member also ship journal bytes to an arbiter (holding them without
+applying), so a degraded write lands on two members. It works, but it turns the witness into a
+part-time data member (durable journal, `FetchData` duty, watermark re-entry), most of a data
+member's machinery for a transient gain. The honest way to hold durability through a rebuild is a
+**higher `N`** (another data copy), not a shape-shifting witness. Raising `N` and raising `M` are
+the two clean knobs; blurring an arbiter into a data copy is neither.
 
 ---
 
