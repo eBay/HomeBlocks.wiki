@@ -5,11 +5,15 @@ built on [HomeStore](https://github.com/eBay/HomeStore).
 
 ## Pages
 
-- **[[CRAFT Design|CRAFT-Design]]** — the replication protocol for block volumes (server side): how the
-  data path (clients broadcast writes directly to all replicas) is split from the consensus path (RAFT only for
-  login and recovery watermarks), where it plugs into HomeBlocks, and the durability / read-LSN / reconfiguration
-  design. Includes login, catch-up, and read-protection sequence diagrams, the settled design decisions, and the
-  S1–S10 work breakdown.
+- **[[CRAFT Design|CRAFT-Design]]** — the replication protocol for single-writer block volumes
+  (store-agnostic): how the data path (clients broadcast writes directly to all replicas) is split from the
+  consensus path (RAFT only for login and recovery watermarks), and the durability / read-LSN / thin /
+  reconfiguration design and why it is correct. Includes login, catch-up, and read-protection sequence diagrams
+  and the settled design decisions.
+
+- **[[CRAFT on HomeBlocks|CRAFT-on-HomeBlocks]]** — the HomeStore-backed implementation of CRAFT: the component
+  map, journal backing (write-once-by-reference, thin zero-writes), durability verification against the logstore,
+  the reconfiguration mechanics (member replace / snapshot / checkpoint), and the S1–S10 work breakdown.
 
 - **[[Folly to Coroutine Migration|Folly-to-Coroutine-Migration]]** — for engineers who know the old Folly-future
   architecture: how the I/O path works on the new C++23 `sisl::async` coroutine ("v8") stack, focused on the two
