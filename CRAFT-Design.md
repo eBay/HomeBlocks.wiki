@@ -79,7 +79,7 @@ lazily, via `commit`, `keep_alive`, or piggybacked on the next write; it advance
 | **commit_lsn (≡ Synced)** | The *contiguous* committed prefix on a replica (Empty slots skipped): everything ≤ it is present and applied. The fill watermark. |
 | **rs_commit_lsn** | The replica-set commit LSN chosen at login = `max(quorum.last_append)`. |
 | **L** (login dLSN) | The `dLSN` login returns (= `rs_commit_lsn`). Boundary at/below (≤) which the client cannot name a write's LBA (prior-session data). |
-| **H** (readLSN / horizon) | Per-read horizon: the read reflects writes ≤ `H`. Normally the client's *contiguous quorum-acked prefix*; precisely, a read may carry any `H` provided no *unresolved* slot ≤ `H` overlaps its range (see the failed-write note in Resync). |
+| **H** (readLSN / horizon) | Per-read horizon: the read reflects writes ≤ `H`. Normally the client's *contiguous quorum-acked prefix*; for a specific LBA, a read may use a higher `H` if every unresolved slot ≤ `H` overlapping that LBA is superseded by a quorum-durable write above it that the chosen replica holds (route-around; see Two-sided read safety and the failed-write note in Resync). |
 | **startLSN** | The joining member's promotion watermark and its backlog/tail boundary. Initialized to the replica-set `dLSN` at the moment of the member change; advanced to the snapshot's `commit_lsn` at each snapshot (re-)pin (recorded in the snapshot metadata). Promotion requires the member's `commit_lsn ≥` the *current* `startLSN`. |
 
 **Every LSN here is a `dLSN`.** The watermarks and parameters in this section
@@ -565,8 +565,11 @@ no out-of-order index write)**; **writes above `H` are ignored even if the repli
 1. it is filled up to the **login dLSN `L`** (`Synced ≥ L`; `L` = the `dLSN` login
    returned = `rs_commit_lsn`). At/below `L` are prior-session writes whose LBAs the
    client can't name, so it must hold *all* of them; and
-2. above `L`, it has **no Missing slot ≤ `H` overlapping** `[lba, lba+len)`; the
-   client checks this against its LBA-aware per-replica Missing map.
+2. above `L`, it has **no unresolved Missing slot ≤ `H` overlapping** `[lba, lba+len)`
+   **that is not superseded by a higher quorum-durable write the replica holds for the
+   same LBA**; the client checks this against its LBA-aware per-replica Missing map and
+   quorum-ack state (an unresolved slot M is harmless if the replica holds a durable N,
+   M < N ≤ `H`, covering the same LBA — route-around; see Two-sided read safety).
 
 So readability is **per-LBA-overlap, not "no holes"**: a hole on an unrelated LBA
 does not block the read. Because the client only routes a read to a replica that can
@@ -574,6 +577,14 @@ serve it, **the read path never fetches from a peer**. Inline fetch is
 resync-only. Consequence: **login cannot complete until ≥1 member is filled to `L`**
 (the leader fetches itself whole during login), and that member is the **sole
 reader** until each peer independently reaches `Synced ≥ L`.
+
+**Split reads.** When no single replica is eligible for the entire range — because each
+holds a different Missing slot somewhere in it — the client partitions `[lba, lba+len)`
+into contiguous sub-ranges, routes each to one eligible replica, and issues all
+sub-range reads in parallel. The sparse layouts are stitched client-side; no replica
+sees more than its sub-range and no replica fetches from a peer. In practice ≤ 2
+replicas suffice: per-replica Missing gaps are typically disjoint, and two coverage
+sets partition the range cleanly.
 
 **Thin reads (holes).** A read returns a **sparse** result: data extents interleaved with
 **holes**. For each LBA in the range the replica takes the highest-`dLSN` slot ≤ `H` that
@@ -600,30 +611,19 @@ so a read that reaches a replica while a higher write is still sub-quorum simply
 ignores it, and the next read carries a higher `H`. The replica never needs to know
 quorum status; `H` carries that knowledge for it.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as Client (initiator)
-    participant R1 as Replica (overlapping hole)
-    participant R2 as Replica (eligible)
+**Case (b) — durable write above an unresolved slot on the same LBA (route-around).** The above describes case (a): a sub-quorum entry *above* `H`, held by the replica but never returned. A subtler case arises when an *unresolved* slot M sits *below* a quorum-durable write N for the *same* LBA (M < N ≤ `H`). Clamping `H` below M is wrong: N is already quorum-durable and the client has observed it; returning the pre-M version violates read-after-write semantics.
 
-    Note over C: horizon H = client's contiguous quorum-acked prefix.<br/>Client knows every write's LBA and each replica's Missing map.
-    Note over C,R1: R1 has a Missing slot <= H overlapping [lba, lba+len) -> INELIGIBLE, skip
-    Note over C,R2: R2 filled to L (Synced >= L) and no overlapping Missing <= H -> eligible
-    C->>R2: read(term, H, lba, len)
-    Note over R2: serve latest <= H from the index, or from the<br/>journal-tail overlay if not yet applied (no fetch). ignore anything above H
-    R2-->>C: data
-    Note over C,R2: Client routes only to a servable replica, so the READ PATH NEVER FETCHES.<br/>Peer fetch is resync-only.
-```
+The correct escape hatch is **route-around**: route the read to a replica that holds N (the highest quorum-durable write ≤ `H` for that LBA) but not M. That replica's Missing slot M is irrelevant — N *supersedes* M in `dLSN`-merge order regardless of M's eventual fate (`Empty` verdict or late arrival; neither changes "the value of LBA X at horizon `H`"). The refined eligibility rule: *a Missing slot M ≤ `H` overlapping the range is not a blocker on a replica that holds a quorum-durable N, M < N ≤ `H`, for the same LBA*. The replica serves version N; the client sees the correct durable value. Route-around is always available: at least one member of the write-quorum for N never received M and is a valid route.
+
+Clamp-`H` (running the read at `H` < M) is valid only when *no* quorum-durable write exists above M for that LBA. When a durable N does exist, route-around is the required path.
 
 ![CRAFT quorum-but-not-in-sync: LBA-overlap read routing](CRAFT-read-routing.svg)
 
-*Worked example: three replicas with independent apply frontiers (everything
-quorum-durable is readable via the overlay, up to `H`); a read of LBA 13 that the
-client routes around S1's hole, served by S2 with no read-path fetch; and a
-sub-quorum in-flight write (106, received by S1 only, above `H`): `next_lsn` has
-moved to 107, but `H` holds at 105, and a replica serves only ≤ `H`, so S1 holds 106
-without ever returning it until it quorum-acks or is resolved.*
+*Panel 1 — case (a): three replicas with independent apply frontiers; a read of LBA 13 routed around S1's Missing hole and served by S2 with no read-path fetch; a sub-quorum in-flight write (106, received by S1 only, above `H`): `next_lsn` has moved to 107 but `H` holds at 105, so S1 holds 106 without ever returning it until it quorum-acks or is resolved.*
+
+*Panel 2 — case (b): a quorum-durable write at LSN 4 above a sub-quorum write at LSN 2 on the same LBA. A and C hold the highest durable version (4) and are eligible via route-around — their Missing slot 2 is irrelevant because 4 supersedes it. B is ineligible: it holds only the sub-quorum slot 2 and is missing the durable 3,4. Clamping H=1 would be stale; route-around is required.*
+
+*Panel 3 — split read: no single replica covers the full range [LBA 10,14). S1 is missing 13, S2 is missing 12, S3 is missing 11 — every replica has a Missing slot overlapping the range. The client partitions into [10,13)→S1 and [13,14)→S2, issues both in parallel, and stitches the sparse layouts client-side. No replica fetches from a peer.*
 
 > **Two regions, split at the login dLSN `L`.** At/below `L` are prior-session
 > writes the client can't reason about per-LBA, so a member needs a full contiguous
@@ -734,14 +734,16 @@ fresh `dLSN`. Two invariants keep the unresolved window safe:
 1. **Resolved-prefix-only.** The client's commit targets and the leader's sync
    watermarks only ever cover *resolved* slots, so no replica, **including the holder
    A**, applies `k` before the verdict. No un-apply path is ever needed.
-2. **Unresolved-slot read fencing (client).** An unresolved slot acts like a Missing
+2. **Unresolved-slot read fencing (client).** An unresolved slot M acts like a Missing
    slot on *every* replica in the client's map. A read of a range it overlaps either
-   runs at a horizon below it (serving the old data, which is stable under both
-   futures) or, if the range also carries a later **acked** write, **stalls** until
-   resolution: stalling is contract-compliant, while serving stale data for an acked
-   write, or serving the unresolved data that an `Empty` verdict would then take back,
-   is not. Ranges that do not overlap the failed slot are unaffected: acked writes
-   above it stay readable throughout (per-read `H` + overlay).
+   **clamps `H` below M** (serving the old data, which is stable under both futures)
+   or, if the range also carries a later quorum-durable write N (M < N ≤ `H`),
+   **routes to a replica that holds N but not M** — N's higher `dLSN` supersedes M
+   regardless of M's resolution, so that replica's Missing slot M is not a blocker
+   (**route-around**; see Two-sided read safety, case (b)). Serving stale data for a
+   durable N, or serving M's data when an `Empty` verdict would then take it back, are
+   both wrong; route-around avoids both. Ranges that do not overlap the failed slot are
+   unaffected: acked writes above it stay readable throughout (per-read `H` + overlay).
 
 **Degraded member: bounded Missing tracking and re-admission.** Missing sets are
 interval-compressed on both sides (a contiguous outage is one range, not one entry
