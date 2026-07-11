@@ -16,6 +16,7 @@
 - [Durability: the logstore is already write-through](#durability-the-logstore-is-already-write-through)
 - [Reconfiguration mechanics](#reconfiguration-mechanics)
 - [Thin writes and holes on HomeStore](#thin-writes-and-holes-on-homestore)
+- [Client transport (network binding)](#client-transport-network-binding)
 - [Implementation work breakdown](#implementation-work-breakdown)
 - [Open items](#open-items)
 - [Reference detail in the repo](#reference-detail-in-the-repo)
@@ -318,6 +319,47 @@ binding:
 
 ---
 
+## Client transport (network binding)
+
+> **Status.** Design; the reference client in `src/test/craft` still runs over an in-memory transport shim.
+> This section is the network binding a real deployment gets. Byte-level detail is in `docs/craft/wire.md`
+> (encoding) and `docs/craft/transport.md` (behavior).
+
+The client speaks to the replica set over **TCP on io_uring**: kernel TCP for reliability and congestion
+control, io_uring for submission so a reply is a completion the ublk queue already reaps. Homa is a
+back-pocket option if the quorum-ack tail under incast is ever the measured bottleneck; RDMA (RoCEv2 / iWARP)
+is available to a site that can fund RDMA NICs and a lossless fabric. The binding is modeled on **NVMe/TCP**
+and adds CRAFT's one extra axis, quorum fan-out.
+
+**Wire.** A message is a fixed little-endian common header + a per-operation header + an opaque payload, laid
+out so the headers overlay in place: a write sends the block payload zero-copy with `SEND_ZC`, and a read
+scatter-recvs it straight into the read buffer at the data extents' offsets (a single copy with no
+reassembly; over kernel TCP a read is single-copy, and RDMA is what would make it zero-copy too). The 8-byte
+common header is `op` (request and response are distinct codes), `status`,
+`request_id`, and `body_len`; the wire version and the session `term` are connection constants, not
+per-message. Every IO request carries the client's `{commit_lsn, all_committed_lsn}`; every IO response
+piggybacks the replica's `{commit_lsn, last_append_lsn}`, so any round-trip refreshes that member's
+watermark. `LOGIN` returns the volume geometry (`capacity`, `lba_size`, `max_tx`), so the ublk device is
+self-describing over the wire.
+
+**Topology and session.** The client holds an `nr_hw_queues x N` grid of connections: the queue axis is
+NVMe-style parallelism, the replica axis is replication (writes fan out to all N for quorum, reads pick one
+eligible replica and fail over). The session is set-wide and connection-bound: exactly one connection runs
+`LOGIN` (the leader establishes the `term` via `InternalLogin`), every other connection runs `HELLO` to bind
+to it, and a replica fences each IO by the connection's bound `term` against its current session `term`.
+
+**Admission.** The control plane exposes a volume to a specific client and hands it an attach descriptor
+(volume id, endpoint, credentials). A replica admits a connection through two gates before any CRAFT message:
+a source-IP allow-list, then mutual DH-HMAC-CHAP with the per-attach credential (the same in-band auth
+NVMe-oF uses). These answer "may this connection exist"; `term` answers "is this the current owner." Auth and
+the integrity digests (CRC32C over header and, optionally, data) live in the transport framing, never in a
+CRAFT message.
+
+**Failure handling.** A per-request deadline is a client-side timeout, never counted as a rejection (a
+timed-out write may still apply, and server-side resync reconciles it). A dropped socket reconnects and
+re-`HELLO`s the still-live session, escalating to re-`LOGIN` only if a takeover moved the `term`. Retry needs
+no sequencing: writes replay at the same dLSN and merge by highest-per-LBA, reads are side-effect-free.
+
 ## Implementation work breakdown
 
 Full per-story acceptance criteria live in the repo at `docs/craft/subtasks.md`; this is the
@@ -358,6 +400,8 @@ and the protocol page summarize:
 
 - `docs/craft/api.md` - the `CraftReplDev` C++ API.
 - `docs/craft/rpcs.md` - all RPC wire formats (client to server and server to server).
+- `docs/craft/wire.md` - the on-wire byte encoding of the client RPCs (message + TCP binding).
+- `docs/craft/transport.md` - the TCP transport binding behavior (lifecycle, admission, reconnect).
 - `docs/craft/subtasks.md` - per-story acceptance criteria (the S1-S10 breakdown above).
 
 **Substrate references.** HomeStore (storage engine: journal / index / blkdata / RAFT / CP) and
