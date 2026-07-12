@@ -321,9 +321,9 @@ binding:
 
 ## Client transport (network binding)
 
-> **Status.** Design; the reference client in `src/test/craft` still runs over an in-memory transport shim.
-> This section is the network binding a real deployment gets. Byte-level detail is in `docs/craft/wire.md`
-> (encoding) and `docs/craft/transport.md` (behavior).
+> **Status.** Design; the reference client lives in the standalone `craft_client` package and runs there over
+> an in-memory transport shim. This section is the network binding a real deployment gets. Byte-level detail is
+> in `craft_client`'s `docs/wire.md` (encoding) and `docs/transport.md` (behavior).
 
 The client speaks to the replica set over **TCP on io_uring**: kernel TCP for reliability and congestion
 control, io_uring for submission so a reply is a completion the ublk queue already reaps. Homa is a
@@ -395,13 +395,13 @@ parallel with real-transport selection.
 
 ## Reference detail in the repo
 
-The `docs/craft/` folder in the HomeBlocks repo holds the wire-format and API reference this page
-and the protocol page summarize:
+The `docs/craft/` folder in the HomeBlocks repo holds the API and RPC reference this page and the protocol
+page summarize; the byte-level wire and transport docs now live in the `craft_client` package:
 
 - `docs/craft/api.md` - the `CraftReplDev` C++ API.
 - `docs/craft/rpcs.md` - all RPC wire formats (client to server and server to server).
-- `docs/craft/wire.md` - the on-wire byte encoding of the client RPCs (message + TCP binding).
-- `docs/craft/transport.md` - the TCP transport binding behavior (lifecycle, admission, reconnect).
+- `craft_client`'s `docs/wire.md` - the on-wire byte encoding of the client RPCs (message + TCP binding).
+- `craft_client`'s `docs/transport.md` - the TCP transport binding behavior (lifecycle, admission, reconnect).
 - `docs/craft/subtasks.md` - per-story acceptance criteria (the S1-S10 breakdown above).
 
 **Substrate references.** HomeStore (storage engine: journal / index / blkdata / RAFT / CP) and
