@@ -476,10 +476,15 @@ before the barrier (quorum intersection), so login truncation above `rs_commit_l
 can never discard an acked write, and a would-be zombie writer is **rejected**
 (explicit error) rather than acked-then-silently-truncated. Watchdog/periodic
 `GetRSCommitLSN` polls carry `is_login=false` and **never** quiesce (they ride the
-live tail). The quiesce **releases** on either of: an explicit *login-aborted* signal
-the leader sends when it cannot reach quorum, or a replica-side quiesce timeout (a small
-multiple of the login round-trip) that fires if that signal is lost, so a failed or
-partitioned login can never wedge the current owner. **Assumption:** the attach layer (CSI)
+live tail). The quiesce (the *login fence*, at the new session's term) is persisted, and
+**releases** only through a committed RAFT entry: the login's own `InternalLogin`, or a
+`LoginAborted` for its term, which the login's leader proposes when it gives up (no quorum,
+an unresolved slot, a failed step, its deadline), and which a newly elected leader proposes
+for a login another leader left unfinished. There is no replica-side quiesce timeout: a fence
+that expired on its own could re-admit the old session while the login still commits. A
+fenced write gets `STALE_TERM`, which the client takes as "re-login", so a login attempt,
+even one that aborts, ends the current owner's session; once `LoginAborted` has lifted the
+fence, the owner's own re-login succeeds (HomeBlocks #228). **Assumption:** the attach layer (CSI)
 should *also* hard-fence the prior client on failover (reservation / network revoke);
 the quiesce barrier is CRAFT-side defense-in-depth.
 
