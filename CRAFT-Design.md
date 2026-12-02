@@ -482,9 +482,10 @@ live tail). The quiesce (the *login fence*, at the new session's term) is persis
 an unresolved slot, a failed step, its deadline), and which a newly elected leader proposes
 for a login another leader left unfinished. There is no replica-side quiesce timeout: a fence
 that expired on its own could re-admit the old session while the login still commits. A
-fenced write gets `STALE_TERM`, which the client takes as "re-login", so a login attempt,
-even one that aborts, ends the current owner's session; once `LoginAborted` has lifted the
-fence, the owner's own re-login succeeds (HomeBlocks #228). **Assumption:** the attach layer (CSI)
+fenced write gets `STALE_TERM`, which the client surfaces as "deposed" (automatic re-login on
+it is deferred in craft_client), so a login attempt, even one that aborts, ends the current
+owner's session as far as the client knows; once `LoginAborted` has lifted the fence, the old
+session is admitted again, and the owner's own re-login succeeds (HomeBlocks #228). **Assumption:** the attach layer (CSI)
 should *also* hard-fence the prior client on failover (reservation / network revoke);
 the quiesce barrier is CRAFT-side defense-in-depth.
 
